@@ -109,16 +109,15 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         reglagesStore.enregistrer(nouveau)
     }
 
-    init {
-        // Dès l'ouverture : on cherche la position et l'aéroport de départ, sans
-        // rien demander à l'utilisateur.
-        lancerDetection()
-    }
-
     /**
      * Cherche une position puis l'aéroport le plus proche. Abonnement coupé dès
      * le premier point trouvé (ou au bout de 20 s). Permission refusée : message
      * clair, aucune exception.
+     *
+     * Appelée par l'écran, pas depuis un bloc init : les écouteurs et le journal
+     * sont déclarés plus bas dans la classe et valent null tant que le
+     * constructeur n'est pas terminé (plantage « Cannot create an instance of
+     * class VolViewModel » au démarrage).
      */
     @SuppressLint("MissingPermission")
     fun lancerDetection() {

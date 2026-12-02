@@ -98,6 +98,9 @@ private fun Racine() {
             lanceurPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
         } else {
             permissionRefusee = false
+            // Permission déjà accordée : c'est ici que démarre la détection (le
+            // ViewModel ne le fait plus dans son constructeur, cf. VolViewModel).
+            vueModele.lancerDetection()
         }
     }
 
