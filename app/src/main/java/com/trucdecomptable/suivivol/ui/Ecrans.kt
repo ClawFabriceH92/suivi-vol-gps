@@ -86,6 +86,7 @@ import com.trucdecomptable.suivivol.vol.GrandCercle
 import com.trucdecomptable.suivivol.vol.JournalGpx
 import com.trucdecomptable.suivivol.vol.OrigineVol
 import com.trucdecomptable.suivivol.vol.PointVol
+import com.trucdecomptable.suivivol.vol.Soleil
 import com.trucdecomptable.suivivol.vol.VolSuivi
 import org.osmdroid.tileprovider.cachemanager.CacheManager
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -93,6 +94,7 @@ import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
 import java.time.LocalDate
@@ -457,6 +459,7 @@ fun EcranSuiviVol(
                         arrivee = ecran.arrivee,
                         dernier = ecran.dernier,
                         modifier = Modifier.fillMaxSize(),
+                        instantMs = System.currentTimeMillis(),
                     )
                 } else {
                 CarteTrajet(
@@ -951,6 +954,20 @@ private fun CarteVol(
                 }
                 calques.nbPoints = points.size
 
+                // Zone de nuit, sous les tracés : la carte montre d'un coup
+                // d'œil où il fait jour et où il fait nuit.
+                val nuit = calques.nuit ?: Polygon(vue).also {
+                    it.fillPaint.color = 0x66000812
+                    it.outlinePaint.color = 0x00000000
+                    it.setGeodesic(false)
+                    vue.overlays.add(0, it)
+                    calques.nuit = it
+                }
+                nuit.setPoints(
+                    Soleil.terminateur(System.currentTimeMillis())
+                        .map { (lat, lon) -> GeoPoint(lat, lon) },
+                )
+
                 calques.depart = poserMarqueur(vue, calques.depart, depart, "Départ")
                 calques.arrivee = poserMarqueur(vue, calques.arrivee, arrivee, "Arrivée")
 
@@ -1061,6 +1078,7 @@ private fun CarteVol(
 
 /** Calques réutilisés par la carte : un seul jeu d'objets pour tout le vol. */
 private class CalquesCarte {
+    var nuit: Polygon? = null
     var trace: Polyline? = null
     var nbPoints: Int = 0
     var depart: Marker? = null
@@ -1579,6 +1597,19 @@ private fun CarteTrajet(
                 calques.depart = poserMarqueur(vue, calques.depart, depart, "Départ")
                 calques.arrivee = poserMarqueur(vue, calques.arrivee, arrivee, "Arrivée")
 
+                // Zone de nuit, sous les tracés de la route.
+                val nuit = calques.nuit ?: Polygon(vue).also {
+                    it.fillPaint.color = 0x66000812
+                    it.outlinePaint.color = 0x00000000
+                    it.setGeodesic(false)
+                    vue.overlays.add(0, it)
+                    calques.nuit = it
+                }
+                nuit.setPoints(
+                    Soleil.terminateur(System.currentTimeMillis())
+                        .map { (lat, lon) -> GeoPoint(lat, lon) },
+                )
+
                 val avion = calques.avion ?: Marker(vue).apply {
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                     setIcon(ContextCompat.getDrawable(contexte, R.drawable.ic_avion))
@@ -1634,6 +1665,7 @@ private fun CarteTrajet(
 
 /** Calques de la vue trajet : arc (bord + cœur) et marqueurs. */
 private class CalquesTrajet {
+    var nuit: Polygon? = null
     var bord: Polyline? = null
     var coeur: Polyline? = null
     var depart: Marker? = null
@@ -1735,6 +1767,79 @@ private fun ResumeTrajet(
                             dureeTexte(minutes),
                             color = Color(0xFFC7D2E0),
                             style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+
+            // Lumière du vol : calculée sur ce qu'il reste à parcourir, depuis
+            // la position actuelle (ou le départ) jusqu'à l'arrivée estimée.
+            // Sans vitesse sol (au sol, ou au tout début), on répond quand même
+            // à la question « jour ou nuit ? » avec une vitesse de croisière
+            // type long-courrier, annoncée comme une hypothèse.
+            val minutesLumiere = minutes ?: restanteKm
+                ?.takeIf { it > 1.0 }
+                ?.let { (it / 850.0 * 60.0).roundToInt() }
+            val lumiere = if (minutesLumiere != null && arrivee != null) {
+                val latDepuis = dernier?.lat ?: depart?.lat
+                val lonDepuis = dernier?.lon ?: depart?.lon
+                if (latDepuis != null && lonDepuis != null) {
+                    val maintenant = System.currentTimeMillis()
+                    Soleil.bilanVol(
+                        latDepart = latDepuis,
+                        lonDepart = lonDepuis,
+                        latArrivee = arrivee.lat,
+                        lonArrivee = arrivee.lon,
+                        debutMs = maintenant,
+                        finMs = maintenant + minutesLumiere * 60_000L,
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            if (lumiere != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        color = when {
+                            lumiere.toutJour -> Color(0x33FFD54F)
+                            lumiere.toutNuit -> Color(0x3390CAF9)
+                            else -> Color(0x33B39DDB)
+                        },
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text(
+                            when {
+                                lumiere.toutJour -> "JOUR"
+                                lumiere.toutNuit -> "NUIT"
+                                else -> "JOUR + NUIT"
+                            },
+                            color = when {
+                                lumiere.toutJour -> Color(0xFFFFD54F)
+                                lumiere.toutNuit -> Color(0xFF90CAF9)
+                                else -> Color(0xFFB39DDB)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            lumiere.resume(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            lumiere.detail() +
+                                if (minutes == null) " · hypothèse 850 km/h" else "",
+                            color = Color(0xFF9AA7BC),
+                            style = MaterialTheme.typography.labelSmall,
                         )
                     }
                 }

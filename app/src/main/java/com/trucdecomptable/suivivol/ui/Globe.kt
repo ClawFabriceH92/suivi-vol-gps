@@ -22,9 +22,14 @@ import androidx.compose.ui.platform.LocalContext
 import com.trucdecomptable.suivivol.data.Aeroport
 import com.trucdecomptable.suivivol.vol.GrandCercle
 import com.trucdecomptable.suivivol.vol.PointVol
+import com.trucdecomptable.suivivol.vol.Soleil
 import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Côtes du monde, Natural Earth 110m (domaine public), embarquées dans les
@@ -84,6 +89,7 @@ fun VueGlobe(
     dernier: PointVol?,
     modifier: Modifier = Modifier,
     suivre: Boolean = true,
+    instantMs: Long = System.currentTimeMillis(),
 ) {
     val contexte = LocalContext.current
     val cotes = remember { CotesDuMonde.charger(contexte) }
@@ -139,6 +145,7 @@ fun VueGlobe(
         dessinerSphere(centre, rayon)
         dessinerGrille(centre, rayon, rotation)
         dessinerCotes(centre, rayon, rotation, cotes)
+        dessinerNuit(centre, rayon, rotation, instantMs)
         dessinerRoute(centre, rayon, rotation, depart, arrivee, dernier)
     }
 }
@@ -285,6 +292,52 @@ private fun DrawScope.dessinerRoute(
             drawCircle(Color.White, radius = 3.2f, center = p)
         }
     }
+}
+
+/**
+ * Hémisphère de nuit, posé sur le disque.
+ *
+ * Le terminateur est un grand cercle : sa projection est une ellipse, et la
+ * partie visible de la nuit est bordée par un morceau de cette ellipse et un
+ * morceau du limbe. On assemble les deux pour remplir la zone d'un noir
+ * translucide, avec un liseré ambré sur la ligne du jour.
+ */
+private fun DrawScope.dessinerNuit(
+    centre: Offset,
+    rayon: Float,
+    rotation: RotationGlobe,
+    ms: Long,
+) {
+    val nuit = com.trucdecomptable.suivivol.vol.nuitGlobe(
+        lat0 = rotation.lat.toDouble(),
+        lon0 = rotation.lon.toDouble(),
+        ms = ms,
+    )
+    if (!nuit.nuitVisible) return
+    if (nuit.toutNuit) {
+        drawCircle(Color(0xB3000812), radius = rayon, center = centre)
+        return
+    }
+    if (nuit.contour.size < 3) return
+
+    fun ecran(x: Double, y: Double): Offset =
+        Offset(centre.x + rayon * x.toFloat(), centre.y - rayon * y.toFloat())
+
+    val chemin = Path()
+    nuit.contour.forEachIndexed { i, (x, y) ->
+        val p = ecran(x, y)
+        if (i == 0) chemin.moveTo(p.x, p.y) else chemin.lineTo(p.x, p.y)
+    }
+    chemin.close()
+    drawPath(chemin, Color(0xB8000812))
+
+    // Liseré ambré sur la ligne du jour.
+    val ligne = Path()
+    nuit.terminateur.forEachIndexed { i, (x, y) ->
+        val p = ecran(x, y)
+        if (i == 0) ligne.moveTo(p.x, p.y) else ligne.lineTo(p.x, p.y)
+    }
+    drawPath(ligne, Color(0x66FFB74D), style = Stroke(width = 2f))
 }
 
 /**
