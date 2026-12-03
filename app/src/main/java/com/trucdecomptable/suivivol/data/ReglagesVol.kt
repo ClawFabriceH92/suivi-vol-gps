@@ -71,6 +71,8 @@ data class ReglagesVol(
     val dureeAlternanceSec: Int = 10,
     val transparenceCadrans: Int = 85,
     val placements: Map<String, PlacementCadran> = PLACEMENTS_DEFAUT,
+    /** Cadrans affichés en petit : toucher l'un d'eux l'agrandit. */
+    val cadransReduits: Boolean = false,
 )
 
 /** Durées proposées pour le mode alterné. */
@@ -92,6 +94,7 @@ class ReglagesVolStore(context: Context) {
         dureeAlternanceSec = prefs.getInt("duree_alternance", 10),
         transparenceCadrans = prefs.getInt("transparence", 85).coerceIn(0, 100),
         placements = lirePlacements(prefs.getString("placements_cadrans", null)),
+        cadransReduits = prefs.getBoolean("cadrans_reduits", false),
     )
 
     fun enregistrer(reglages: ReglagesVol) {
@@ -101,6 +104,7 @@ class ReglagesVolStore(context: Context) {
             .putInt("duree_alternance", reglages.dureeAlternanceSec)
             .putInt("transparence", reglages.transparenceCadrans)
             .putString("placements_cadrans", ecrirePlacements(reglages.placements))
+            .putBoolean("cadrans_reduits", reglages.cadransReduits)
             .apply()
     }
 

@@ -138,6 +138,8 @@ private fun Racine() {
             demarrerSuivi = vueModele::demarrerSuivi,
             relancerDetection = vueModele::lancerDetection,
             onOuvrirParametres = { ecranApp = ECRAN_PARAMETRES },
+            recents = vueModele::recents,
+            proches = vueModele::proches,
         )
         ECRAN_PARAMETRES -> EcranParametres(
             reglages = reglages,
@@ -158,6 +160,7 @@ private fun Racine() {
             onTransparence = vueModele::setTransparence,
             onPlacement = vueModele::deplacerCadran,
             onReinitialiserCadrans = vueModele::reinitialiserCadrans,
+            onCadransReduits = vueModele::setCadransReduits,
         )
         ECRAN_ARRIVEE -> EcranArrivee(
             ecran = ecran,

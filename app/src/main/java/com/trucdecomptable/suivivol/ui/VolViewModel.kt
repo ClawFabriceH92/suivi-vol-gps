@@ -12,6 +12,7 @@ import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import com.trucdecomptable.suivivol.data.Aeroport
+import com.trucdecomptable.suivivol.data.AeroportsRecents
 import com.trucdecomptable.suivivol.data.Aeroports
 import com.trucdecomptable.suivivol.data.ModeAffichage
 import com.trucdecomptable.suivivol.data.ReglagesVol
@@ -107,6 +108,10 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     fun deplacerCadran(id: String, placement: com.trucdecomptable.suivivol.data.PlacementCadran) =
         majReglages { it.copy(placements = it.placements + (id to placement.borner())) }
 
+    /** Cadrans réduits : chaque instrument peut ensuite être agrandi au doigt. */
+    fun setCadransReduits(actif: Boolean) =
+        majReglages { it.copy(cadransReduits = actif) }
+
     /** Remet la grille 2 x 2 d'origine. */
     fun reinitialiserCadrans() =
         majReglages { it.copy(placements = com.trucdecomptable.suivivol.data.PLACEMENTS_DEFAUT) }
@@ -116,6 +121,10 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         _reglages.value = nouveau
         reglagesStore.enregistrer(nouveau)
     }
+
+    /** Dernière position connue : sert à proposer les aéroports voisins. */
+    private var derniereLatitude: Double? = null
+    private var derniereLongitude: Double? = null
 
     /**
      * Cherche une position puis l'aéroport le plus proche. Abonnement coupé dès
@@ -178,6 +187,8 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun appliquerDetection(lat: Double, lon: Double) {
         arreterDetection()
+        derniereLatitude = lat
+        derniereLongitude = lon
         val trouve = Aeroports.plusProche(aeroports, lat, lon, RAYON_DETECTION_KM)
         if (trouve != null && !departManuel) {
             departActuel = trouve.first
@@ -297,7 +308,20 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         arriveeActuelle = aeroport
         arriveeManuelle = true
         origineActuelle = OrigineVol.MANUELLE
+        // Mémorisé pour le proposer en un geste au prochain vol.
+        AeroportsRecents.ajouter(app, aeroport.code)
         publier()
+    }
+
+    /** Destinations choisies récemment, retrouvées dans la base. */
+    fun recents(): List<Aeroport> = AeroportsRecents.lire(app)
+        .mapNotNull { code -> Aeroports.parCode(aeroports, code) }
+
+    /** Aéroports les plus proches de la dernière position connue. */
+    fun proches(rayonKm: Double = 300.0): List<Aeroport> {
+        val lat = derniereLatitude ?: _detection.value.latitude ?: return emptyList()
+        val lon = derniereLongitude ?: _detection.value.longitude ?: return emptyList()
+        return Aeroports.proches(aeroports, lat, lon, rayonKm).take(8)
     }
 
     /** Reprend la main sur une arrivée devinée : même effet qu'un choix manuel. */
@@ -354,6 +378,8 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Intègre un point GPS : conversion, devinette, éventuelle arrivée devinée. */
     private fun traiterPoint(location: Location) {
+        derniereLatitude = location.latitude
+        derniereLongitude = location.longitude
         val point = versPoint(location)
         dernierPoint = point
         pointsJournal.add(point)

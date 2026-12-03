@@ -2,6 +2,8 @@ package com.trucdecomptable.suivivol.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -92,6 +94,8 @@ fun TableauDeBord(
     modeEdition: Boolean = false,
     plafondAltitude: Double = 0.0,
     plafondVitesse: Double = 0.0,
+    /** Cadrans affichés en petit ; toucher l'un d'eux l'agrandit au centre. */
+    compact: Boolean = false,
     onPlacement: (String, PlacementCadran) -> Unit = { _, _ -> },
 ) {
     val alpha = opacitePanneaux.coerceIn(0, 100) / 100f * 0.94f
@@ -105,7 +109,21 @@ fun TableauDeBord(
         // Poignée de redimensionnement : 44 dp de côté, la taille d'un doigt.
         val poigneePx = with(densite) { 44.dp.toPx() }
 
-        Cadrans.TOUS.forEach { id ->
+        // Cadran agrandi au doigt : un seul à la fois, refermé au second appui.
+        var agrandi by remember { mutableStateOf<String?>(null) }
+        val reduit = compact && !modeEdition && agrandi == null
+
+        if (agrandi != null) {
+            // Voile : le cadran agrandi se détache, le reste de l'écran s'efface.
+            Box(
+                Modifier.matchParentSize()
+                    .background(Color(0x99000000))
+                    .clickable { agrandi = null },
+            )
+        }
+
+        // Le cadran agrandi est dessiné en dernier, donc au-dessus des autres.
+        Cadrans.TOUS.sortedBy { if (it == agrandi) 1 else 0 }.forEach { id ->
             val place = placements[id] ?: PLACEMENTS_DEFAUT.getValue(id)
 
             // Décalages du geste en cours : appliqués par-dessus la position
@@ -114,9 +132,16 @@ fun TableauDeBord(
             var gainTaille by remember(id) { mutableStateOf(0f) }
             var redimensionne by remember(id) { mutableStateOf(false) }
 
-            val taillePx = (place.taille * largeur + gainTaille).coerceIn(coteMinPx, coteMaxPx)
-            val centreX = place.cx * largeur + deplacement.x
-            val centreY = place.cy * hauteur + deplacement.y
+            val coteBase = place.taille * largeur + gainTaille
+            val taillePx = when {
+                id == agrandi -> min(largeur, hauteur) * 0.88f
+                // Réduit : environ la moitié du cadran, borné pour rester
+                // lisible sans pour autant occuper l'écran.
+                reduit -> (coteBase * 0.58f).coerceIn(largeur * 0.16f, largeur * 0.30f)
+                else -> coteBase.coerceIn(coteMinPx, coteMaxPx)
+            }
+            val centreX = if (id == agrandi) largeur / 2f else place.cx * largeur + deplacement.x
+            val centreY = if (id == agrandi) hauteur / 2f else place.cy * hauteur + deplacement.y
             val gauche = (centreX - taillePx / 2f).coerceIn(0f, (largeur - taillePx).coerceAtLeast(0f))
             val haut = (centreY - taillePx / 2f).coerceIn(0f, (hauteur - taillePx).coerceAtLeast(0f))
             val cote = with(densite) { taillePx.toDp() }
@@ -164,6 +189,13 @@ fun TableauDeBord(
                                     },
                                 )
                             }
+                        },
+                    )
+                    .then(
+                        if (compact && !modeEdition) {
+                            Modifier.clickable { agrandi = if (agrandi == id) null else id }
+                        } else {
+                            Modifier
                         },
                     ),
             ) {

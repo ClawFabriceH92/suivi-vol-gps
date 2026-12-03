@@ -25,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -47,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -119,9 +122,12 @@ fun EcranPreparation(
     demarrerSuivi: () -> Unit,
     relancerDetection: () -> Unit,
     onOuvrirParametres: () -> Unit,
+    recents: () -> List<Aeroport> = { emptyList() },
+    proches: () -> List<Aeroport> = { emptyList() },
 ) {
     val contexte = LocalContext.current
     var dialogueAeroports by remember { mutableStateOf(false) }
+    var feuilleArrivee by remember { mutableStateOf(false) }
     var etatTuiles by remember { mutableStateOf<EtatTuiles>(EtatTuiles.Repos) }
 
     Column(
@@ -167,15 +173,20 @@ fun EcranPreparation(
             pastilleVerte = ecran.depart != null,
         )
 
-        // --- Destination (seulement si la devinette a déjà parlé) ---
-        ecran.arrivee?.let { arrivee ->
-            CarteDetection(
-                titre = "DESTINATION PROBABLE",
-                valeur = libelleAeroport(arrivee),
-                detail = "%.0f %% de confiance".format(confiance(ecran) * 100),
-                pastilleVerte = false,
-            )
-        }
+        // --- Arrivée : visible en permanence, modifiable d'un seul geste ---
+        val arrivee = ecran.arrivee
+        CarteDetection(
+            titre = "AÉROPORT D'ARRIVÉE",
+            valeur = arrivee?.let { libelleAeroport(it) } ?: "Toucher pour choisir",
+            detail = when {
+                arrivee == null -> "code, ville ou nom"
+                ecran.origine == OrigineVol.DEVINEE ->
+                    "destination devinée (%.0f %%)".format(confiance(ecran) * 100)
+                else -> "choisi à la main"
+            },
+            pastilleVerte = arrivee != null,
+            onClick = { feuilleArrivee = true },
+        )
 
         // --- Position ---
         if (detection.latitude != null && detection.longitude != null) {
@@ -269,6 +280,18 @@ fun EcranPreparation(
             onFermer = { dialogueAeroports = false },
         )
     }
+
+    if (feuilleArrivee) {
+        FeuilleChoixAeroport(
+            titre = "Aéroport d'arrivée",
+            selection = ecran.arrivee,
+            rechercher = rechercher,
+            recents = recents,
+            proches = proches,
+            onChoisir = choisirArrivee,
+            onFermer = { feuilleArrivee = false },
+        )
+    }
 }
 
 /** Carte de synthèse de l'écran d'accueil : libellé, valeur, détail, pastille. */
@@ -278,11 +301,16 @@ private fun CarteDetection(
     valeur: String,
     detail: String?,
     pastilleVerte: Boolean,
+    onClick: (() -> Unit)? = null,
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = MaterialTheme.shapes.medium,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = if (onClick == null) {
+            Modifier.fillMaxWidth()
+        } else {
+            Modifier.fillMaxWidth().clickable(onClick = onClick)
+        },
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -358,6 +386,7 @@ fun EcranSuiviVol(
     onTransparence: (Int) -> Unit = {},
     onPlacement: (String, PlacementCadran) -> Unit = { _, _ -> },
     onReinitialiserCadrans: () -> Unit = {},
+    onCadransReduits: (Boolean) -> Unit = {},
 ) {
     var dialogueCorrection by remember { mutableStateOf(false) }
     var feuilleAffichage by remember { mutableStateOf(false) }
@@ -435,17 +464,30 @@ fun EcranSuiviVol(
                     modeEdition = modeEdition,
                     plafondAltitude = plafondAltitude,
                     plafondVitesse = plafondVitesse,
+                    compact = reglages.cadransReduits,
                     onPlacement = onPlacement,
                 )
             }
 
             // Réglage de l'affichage sans quitter l'écran : la feuille laisse les
             // 45 % du haut visibles, on voit donc l'effet du curseur en direct.
-            IconButton(
-                onClick = { feuilleAffichage = true },
-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-            ) {
-                Icon(Icons.Filled.Tune, contentDescription = "Affichage", tint = Color.White)
+            Row(Modifier.align(Alignment.TopStart).padding(4.dp)) {
+                IconButton(onClick = { feuilleAffichage = true }) {
+                    Icon(Icons.Filled.Tune, contentDescription = "Affichage", tint = Color.White)
+                }
+                // Bascule directe des cadrans réduits : un appui, sans ouvrir la
+                // feuille, et les cadrans agrandissent au doigt.
+                IconButton(onClick = { onCadransReduits(!reglages.cadransReduits) }) {
+                    Icon(
+                        if (reglages.cadransReduits) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = if (reglages.cadransReduits) {
+                            "Cadrans normaux"
+                        } else {
+                            "Réduire les cadrans"
+                        },
+                        tint = if (reglages.cadransReduits) Color(0xFF6EC6FF) else Color.White,
+                    )
+                }
             }
 
             if (modeEdition) {
@@ -539,6 +581,20 @@ fun EcranSuiviVol(
                         "traits, les chiffres et les aiguilles posés sur la carte.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cadrans réduits", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Toucher un cadran l'agrandit au centre de l'écran.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Switch(
+                        checked = reglages.cadransReduits,
+                        onCheckedChange = onCadransReduits,
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = onReinitialiserCadrans, modifier = Modifier.weight(1f)) {
                         Text("Réinitialiser les cadrans")
@@ -1241,4 +1297,170 @@ private fun BlocJournalPlantage(contexte: android.content.Context) {
             plantage = null
         }) { Text("Effacer") }
     }
+}
+
+/**
+ * Sélecteur d'aéroport en feuille basse : la recherche est utilisable même avec
+ * le clavier ouvert, contrairement au dialogue qui se retrouvait écrasé.
+ *
+ * Champ vide, on propose d'abord les destinations récentes puis les aéroports
+ * voisins de la dernière position : dans les deux cas, un seul geste suffit.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FeuilleChoixAeroport(
+    titre: String,
+    selection: Aeroport?,
+    rechercher: (String) -> List<Aeroport>,
+    recents: () -> List<Aeroport>,
+    proches: () -> List<Aeroport>,
+    onChoisir: (Aeroport) -> Unit,
+    onFermer: () -> Unit,
+) {
+    var texte by remember { mutableStateOf("") }
+    var resultats by remember { mutableStateOf<List<Aeroport>>(emptyList()) }
+    var rechercheEnCours by remember { mutableStateOf(false) }
+    // Lus une seule fois à l'ouverture : les lambdas touchent le disque.
+    val listeRecents = remember { recents() }
+    val listeProches = remember { proches() }
+
+    // Recherche immédiate dès le premier caractère : le seuil de deux
+    // caractères obligeait à taper plus que nécessaire, pour rien.
+    LaunchedEffect(texte) {
+        val requete = texte.trim()
+        if (requete.isEmpty()) {
+            resultats = emptyList()
+            rechercheEnCours = false
+            return@LaunchedEffect
+        }
+        rechercheEnCours = true
+        delay(120)
+        resultats = withContext(Dispatchers.Default) { rechercher(requete) }
+        rechercheEnCours = false
+    }
+
+    ModalBottomSheet(onDismissRequest = onFermer) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
+            Text(titre, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = texte,
+                onValueChange = { texte = it },
+                label = { Text("Rechercher") },
+                placeholder = { Text("ex. SAN, San Diego, Kennedy…") },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = if (texte.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { texte = "" }) {
+                            Icon(Icons.Filled.Close, "Effacer la saisie")
+                        }
+                    }
+                } else {
+                    null
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                if (texte.isBlank()) {
+                    if (listeRecents.isNotEmpty()) {
+                        item { EnteteListe("Récemment choisis") }
+                        items(listeRecents) { aeroport ->
+                            LigneAeroport(aeroport, retenu = aeroport.code == selection?.code) {
+                                onChoisir(aeroport)
+                                onFermer()
+                            }
+                        }
+                    }
+                    if (listeProches.isNotEmpty()) {
+                        item { EnteteListe("À proximité") }
+                        items(listeProches) { aeroport ->
+                            LigneAeroport(aeroport, retenu = aeroport.code == selection?.code) {
+                                onChoisir(aeroport)
+                                onFermer()
+                            }
+                        }
+                    }
+                    if (listeRecents.isEmpty() && listeProches.isEmpty()) {
+                        item {
+                            Text(
+                                "Tape un code IATA ou OACI, une ville ou le nom de " +
+                                    "l'aéroport. Les quatre lettres suffisent (SAN pour San Diego).",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                } else {
+                    if (rechercheEnCours && resultats.isEmpty()) {
+                        item {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    } else if (resultats.isEmpty()) {
+                        item {
+                            Text(
+                                "Aucun aéroport pour « ${texte.trim()} ».",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    items(resultats) { aeroport ->
+                        LigneAeroport(aeroport, retenu = aeroport.code == selection?.code) {
+                            onChoisir(aeroport)
+                            onFermer()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Petit titre de section dans la liste d'aéroports. */
+@Composable
+private fun EnteteListe(titre: String) {
+    Text(
+        titre,
+        Modifier.padding(start = 4.dp, top = 10.dp, bottom = 2.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.outline,
+    )
+}
+
+/** Ligne de résultat : code en gras, ville et nom en dessous. */
+@Composable
+private fun LigneAeroport(aeroport: Aeroport, retenu: Boolean, onClic: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(onClick = onClic)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            color = if (retenu) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            },
+            shape = MaterialTheme.shapes.small,
+        ) {
+            Text(
+                aeroport.iata.ifBlank { aeroport.icao }.ifBlank { aeroport.code },
+                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                libelleAeroport(aeroport),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (retenu) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
+        if (retenu) Icon(Icons.Filled.Place, null, modifier = Modifier.width(18.dp))
+    }
+    HorizontalDivider()
 }
