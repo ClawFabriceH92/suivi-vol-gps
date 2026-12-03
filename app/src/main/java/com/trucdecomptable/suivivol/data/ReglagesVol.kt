@@ -58,6 +58,14 @@ val PLACEMENTS_DEFAUT: Map<String, PlacementCadran> = mapOf(
     Cadrans.ALTITUDE to PlacementCadran(0.73f, 0.73f, 0.42f),
 )
 
+/** Disposition par défaut en paysage : les quatre cadrans sur une seule ligne. */
+val PLACEMENTS_PAYSAGE: Map<String, PlacementCadran> = mapOf(
+    Cadrans.CAP to PlacementCadran(0.14f, 0.50f, 0.44f),
+    Cadrans.VARIO to PlacementCadran(0.38f, 0.50f, 0.44f),
+    Cadrans.VITESSE to PlacementCadran(0.62f, 0.50f, 0.44f),
+    Cadrans.ALTITUDE to PlacementCadran(0.86f, 0.50f, 0.44f),
+)
+
 /**
  * Réglages d'affichage de l'écran de vol.
  *
@@ -73,6 +81,8 @@ data class ReglagesVol(
     val placements: Map<String, PlacementCadran> = PLACEMENTS_DEFAUT,
     /** Cadrans affichés en petit : toucher l'un d'eux l'agrandit. */
     val cadransReduits: Boolean = false,
+    /** Disposition propre au mode paysage, indépendante de celle du portrait. */
+    val placementsPaysage: Map<String, PlacementCadran> = PLACEMENTS_PAYSAGE,
 )
 
 /** Durées proposées pour le mode alterné. */
@@ -95,6 +105,10 @@ class ReglagesVolStore(context: Context) {
         transparenceCadrans = prefs.getInt("transparence", 85).coerceIn(0, 100),
         placements = lirePlacements(prefs.getString("placements_cadrans", null)),
         cadransReduits = prefs.getBoolean("cadrans_reduits", false),
+        placementsPaysage = lirePlacements(
+            prefs.getString("placements_cadrans_paysage", null),
+            PLACEMENTS_PAYSAGE,
+        ),
     )
 
     fun enregistrer(reglages: ReglagesVol) {
@@ -105,6 +119,10 @@ class ReglagesVolStore(context: Context) {
             .putInt("transparence", reglages.transparenceCadrans)
             .putString("placements_cadrans", ecrirePlacements(reglages.placements))
             .putBoolean("cadrans_reduits", reglages.cadransReduits)
+            .putString(
+                "placements_cadrans_paysage",
+                ecrirePlacements(reglages.placementsPaysage),
+            )
             .apply()
     }
 
@@ -113,8 +131,11 @@ class ReglagesVolStore(context: Context) {
      * retombe sur la disposition par défaut : une préférence corrompue ne doit
      * jamais empêcher l'écran de vol de s'afficher.
      */
-    private fun lirePlacements(brut: String?): Map<String, PlacementCadran> {
-        if (brut.isNullOrBlank()) return PLACEMENTS_DEFAUT
+    private fun lirePlacements(
+        brut: String?,
+        defaut: Map<String, PlacementCadran> = PLACEMENTS_DEFAUT,
+    ): Map<String, PlacementCadran> {
+        if (brut.isNullOrBlank()) return defaut
         return try {
             val tableau = JSONArray(brut)
             val lus = mutableMapOf<String, PlacementCadran>()
@@ -128,9 +149,9 @@ class ReglagesVolStore(context: Context) {
                     taille = objet.optDouble("taille", 0.42).toFloat(),
                 ).borner()
             }
-            if (lus.keys.containsAll(Cadrans.TOUS)) lus else PLACEMENTS_DEFAUT
+            if (lus.keys.containsAll(Cadrans.TOUS)) lus else defaut
         } catch (_: Throwable) {
-            PLACEMENTS_DEFAUT
+            defaut
         }
     }
 

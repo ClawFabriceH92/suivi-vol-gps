@@ -386,7 +386,7 @@ fun EcranSuiviVol(
     onOuvrirParametres: () -> Unit,
     onMode: (ModeAffichage) -> Unit = {},
     onTransparence: (Int) -> Unit = {},
-    onPlacement: (String, PlacementCadran) -> Unit = { _, _ -> },
+    onPlacement: (String, PlacementCadran, Boolean) -> Unit = { _, _, _ -> },
     onReinitialiserCadrans: () -> Unit = {},
     onCadransReduits: (Boolean) -> Unit = {},
 ) {
@@ -479,6 +479,7 @@ fun EcranSuiviVol(
                     modifier = Modifier.fillMaxSize(),
                     opacitePanneaux = reglages.transparenceCadrans,
                     placements = reglages.placements,
+                    placementsPaysage = reglages.placementsPaysage,
                     modeEdition = modeEdition,
                     plafondAltitude = plafondAltitude,
                     plafondVitesse = plafondVitesse,
@@ -1504,7 +1505,6 @@ private fun CarteTrajet(
     val carte = remember { mutableStateOf<MapView?>(null) }
     val contexte = LocalContext.current
     val calques = remember { CalquesTrajet() }
-    var cadre by remember { mutableStateOf(false) }
 
     Box(modifier) {
         AndroidView(
@@ -1570,20 +1570,32 @@ private fun CarteTrajet(
                     avion.isEnabled = false
                 }
 
-                // Cadrage initial sur l'arc entier, puis on laisse l'utilisateur
-                // libre de zoomer et de déplacer.
-                if (!cadre && trace.size >= 2) {
-                    vue.zoomToBoundingBox(
-                        BoundingBox.fromGeoPoints(trace).increaseByScale(1.12f),
-                        false,
-                    )
-                    cadre = true
-                }
                 vue.setMapOrientation(0f)
                 vue.invalidate()
             },
         )
         LaunchedEffect(carte.value) { carte.value?.onResume() }
+
+        // Cadrage de l'arc APRÈS la mesure de la vue : lancé avant, le calcul
+        // tombait sur une largeur nulle, choisissait le zoom minimal, et la
+        // planisphère s'affichait deux fois (plus courte que l'écran).
+        LaunchedEffect(carte.value, depart?.code, arrivee?.code) {
+            val vue = carte.value ?: return@LaunchedEffect
+            if (depart == null || arrivee == null) return@LaunchedEffect
+            delay(350)
+            val trace = GrandCercle.points(
+                depart.lat, depart.lon, arrivee.lat, arrivee.lon, 128,
+            ).map { GeoPoint(it.first, it.second) }
+            val boite = BoundingBox.fromGeoPoints(trace).increaseByScale(1.12f)
+            vue.zoomToBoundingBox(boite, false)
+            // Plancher de zoom : en dessous de 2, le monde tient dans l'écran
+            // et osmdroid le recopie côte à côte. Le recentrage est refait
+            // après le plancher, sinon on ne voyait que les Amériques.
+            if (vue.zoomLevelDouble < 2.0) {
+                vue.controller.setZoom(2.0)
+                vue.controller.setCenter(boite.centerWithDateLine)
+            }
+        }
     }
 
     DisposableEffect(Unit) {

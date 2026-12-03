@@ -104,17 +104,34 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     fun setTransparence(pourcent: Int) =
         majReglages { it.copy(transparenceCadrans = pourcent.coerceIn(0, 100)) }
 
-    /** Enregistre la position ou la taille d'un cadran après un geste. */
-    fun deplacerCadran(id: String, placement: com.trucdecomptable.suivivol.data.PlacementCadran) =
-        majReglages { it.copy(placements = it.placements + (id to placement.borner())) }
+    /**
+     * Enregistre la position ou la taille d'un cadran après un geste.
+     * [paysage] choisit le jeu de placements : une disposition réglée en
+     * portrait ne doit pas écraser celle réglée en paysage.
+     */
+    fun deplacerCadran(
+        id: String,
+        placement: com.trucdecomptable.suivivol.data.PlacementCadran,
+        paysage: Boolean = false,
+    ) = majReglages {
+        if (paysage) {
+            it.copy(placementsPaysage = it.placementsPaysage + (id to placement.borner()))
+        } else {
+            it.copy(placements = it.placements + (id to placement.borner()))
+        }
+    }
 
     /** Cadrans réduits : chaque instrument peut ensuite être agrandi au doigt. */
     fun setCadransReduits(actif: Boolean) =
         majReglages { it.copy(cadransReduits = actif) }
 
     /** Remet la grille 2 x 2 d'origine. */
-    fun reinitialiserCadrans() =
-        majReglages { it.copy(placements = com.trucdecomptable.suivivol.data.PLACEMENTS_DEFAUT) }
+    fun reinitialiserCadrans() = majReglages {
+        it.copy(
+            placements = com.trucdecomptable.suivivol.data.PLACEMENTS_DEFAUT,
+            placementsPaysage = com.trucdecomptable.suivivol.data.PLACEMENTS_PAYSAGE,
+        )
+    }
 
     private fun majReglages(transform: (ReglagesVol) -> ReglagesVol) {
         val nouveau = transform(_reglages.value)

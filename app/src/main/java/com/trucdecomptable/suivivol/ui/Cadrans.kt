@@ -91,12 +91,14 @@ fun TableauDeBord(
     /** Opacité des panneaux, en pourcentage : 100 = opaques, 0 = invisibles. */
     opacitePanneaux: Int = 85,
     placements: Map<String, PlacementCadran> = PLACEMENTS_DEFAUT,
+    /** Disposition utilisée quand l'écran est plus large que haut. */
+    placementsPaysage: Map<String, PlacementCadran> = placements,
     modeEdition: Boolean = false,
     plafondAltitude: Double = 0.0,
     plafondVitesse: Double = 0.0,
     /** Cadrans affichés en petit ; toucher l'un d'eux l'agrandit au centre. */
     compact: Boolean = false,
-    onPlacement: (String, PlacementCadran) -> Unit = { _, _ -> },
+    onPlacement: (String, PlacementCadran, Boolean) -> Unit = { _, _, _ -> },
 ) {
     val alpha = opacitePanneaux.coerceIn(0, 100) / 100f * 0.94f
     val densite = LocalDensity.current
@@ -104,6 +106,10 @@ fun TableauDeBord(
     BoxWithConstraints(modifier) {
         val largeur = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val hauteur = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        // En paysage, une grille 2 x 2 ne tient pas : les lignes se chevauchent.
+        // Chaque orientation garde donc sa propre disposition, mémorisée.
+        val paysage = largeur > hauteur
+        val disposition = if (paysage) placementsPaysage else placements
         val coteMinPx = with(densite) { COTE_MIN_CADRAN.toPx() }
         val coteMaxPx = (min(largeur, hauteur) * 0.92f).coerceAtLeast(coteMinPx)
         // Poignée de redimensionnement : 44 dp de côté, la taille d'un doigt.
@@ -124,7 +130,7 @@ fun TableauDeBord(
 
         // Le cadran agrandi est dessiné en dernier, donc au-dessus des autres.
         Cadrans.TOUS.sortedBy { if (it == agrandi) 1 else 0 }.forEach { id ->
-            val place = placements[id] ?: PLACEMENTS_DEFAUT.getValue(id)
+            val place = disposition[id] ?: PLACEMENTS_DEFAUT.getValue(id)
 
             // Décalages du geste en cours : appliqués par-dessus la position
             // enregistrée, puis validés une seule fois au relâchement.
@@ -132,7 +138,9 @@ fun TableauDeBord(
             var gainTaille by remember(id) { mutableStateOf(0f) }
             var redimensionne by remember(id) { mutableStateOf(false) }
 
-            val coteBase = place.taille * largeur + gainTaille
+            // La taille se mesure sur le plus petit côté : en paysage, se
+            // baser sur la largeur donnait des cadrans plus hauts que l'écran.
+            val coteBase = place.taille * min(largeur, hauteur) + gainTaille
             val taillePx = when {
                 id == agrandi -> min(largeur, hauteur) * 0.88f
                 // Réduit : environ la moitié du cadran, borné pour rester
@@ -171,7 +179,7 @@ fun TableauDeBord(
                                                 place.taille
                                             },
                                         ).borner()
-                                        onPlacement(id, nouveau)
+                                        onPlacement(id, nouveau, paysage)
                                         deplacement = Offset.Zero
                                         gainTaille = 0f
                                     },
