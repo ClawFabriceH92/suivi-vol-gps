@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -81,6 +82,7 @@ import com.trucdecomptable.suivivol.data.SourceTuiles
 import com.trucdecomptable.suivivol.data.Geo
 import com.trucdecomptable.suivivol.util.JournalPlantage
 import com.trucdecomptable.suivivol.vol.Alternance
+import com.trucdecomptable.suivivol.vol.GrandCercle
 import com.trucdecomptable.suivivol.vol.JournalGpx
 import com.trucdecomptable.suivivol.vol.OrigineVol
 import com.trucdecomptable.suivivol.vol.PointVol
@@ -392,6 +394,7 @@ fun EcranSuiviVol(
     var feuilleAffichage by remember { mutableStateOf(false) }
     var modeEdition by remember { mutableStateOf(false) }
     var confirmerArret by remember { mutableStateOf(false) }
+    var vueTrajet by remember { mutableStateOf(false) }
 
     // Écran maintenu allumé ET à pleine luminosité : en plein soleil, régler la
     // luminosité du téléphone ne suffit pas pour lire un cadran. Restaurée en
@@ -446,7 +449,22 @@ fun EcranSuiviVol(
 
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
-            if (montrerCarte) {
+            if (vueTrajet) {
+                CarteTrajet(
+                    depart = ecran.depart,
+                    arrivee = ecran.arrivee,
+                    dernier = ecran.dernier,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                ResumeTrajet(
+                    depart = ecran.depart,
+                    arrivee = ecran.arrivee,
+                    dernier = ecran.dernier,
+                    points = ecran.points,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                )
+            }
+            if (!vueTrajet && montrerCarte) {
                 CarteVol(
                     depart = ecran.depart,
                     arrivee = ecran.arrivee,
@@ -455,7 +473,7 @@ fun EcranSuiviVol(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            if (montrerCadrans) {
+            if (!vueTrajet && montrerCadrans) {
                 TableauDeBord(
                     dernier = ecran.dernier,
                     modifier = Modifier.fillMaxSize(),
@@ -471,7 +489,7 @@ fun EcranSuiviVol(
 
             // Réglage de l'affichage sans quitter l'écran : la feuille laisse les
             // 45 % du haut visibles, on voit donc l'effet du curseur en direct.
-            Row(Modifier.align(Alignment.TopStart).padding(4.dp)) {
+            if (!vueTrajet) Row(Modifier.align(Alignment.TopStart).padding(4.dp)) {
                 IconButton(onClick = { feuilleAffichage = true }) {
                     Icon(Icons.Filled.Tune, contentDescription = "Affichage", tint = Color.White)
                 }
@@ -513,7 +531,7 @@ fun EcranSuiviVol(
             }
         }
 
-        BandeauVol(ecran = ecran, onCorriger = { dialogueCorrection = true })
+        if (!vueTrajet) BandeauVol(ecran = ecran, onCorriger = { dialogueCorrection = true })
 
         // Barre d'actions compacte : plus de bouton Arrêter pleine largeur sous
         // le pouce, où un cahot suffisait à clôturer le vol.
@@ -532,6 +550,12 @@ fun EcranSuiviVol(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(if (modeEdition) "Terminé" else "Cadrans")
+            }
+            OutlinedButton(
+                onClick = { vueTrajet = !vueTrajet },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (vueTrajet) "Retour" else "Trajet")
             }
             Button(
                 onClick = { confirmerArret = true },
@@ -1463,4 +1487,261 @@ private fun LigneAeroport(aeroport: Aeroport, retenu: Boolean, onClic: () -> Uni
         if (retenu) Icon(Icons.Filled.Place, null, modifier = Modifier.width(18.dp))
     }
     HorizontalDivider()
+}
+
+/**
+ * Vue trajet : l'arc grand cercle entre le départ et l'arrivée, l'avion posé
+ * dessus à sa position réelle. C'est la vue « long-courrier » : la route en
+ * entier, pas le seul voisinage immédiat de l'appareil.
+ */
+@Composable
+private fun CarteTrajet(
+    depart: Aeroport?,
+    arrivee: Aeroport?,
+    dernier: PointVol?,
+    modifier: Modifier = Modifier,
+) {
+    val carte = remember { mutableStateOf<MapView?>(null) }
+    val contexte = LocalContext.current
+    val calques = remember { CalquesTrajet() }
+    var cadre by remember { mutableStateOf(false) }
+
+    Box(modifier) {
+        AndroidView(
+            factory = { c ->
+                MapView(c).apply {
+                    setTileSource(SourceTuiles.OSM)
+                    setMultiTouchControls(true)
+                    setUseDataConnection(true)
+                    // Le monde entier doit tenir : on autorise le dézoom, mais
+                    // toujours sans répéter la planisphère en bandes.
+                    setScrollableAreaLimitLatitude(85.0, -85.0, 0)
+                    setScrollableAreaLimitLongitude(-180.0, 180.0, 0)
+                    setMinZoomLevel(1.0)
+                    setMaxZoomLevel(19.0)
+                    controller.setZoom(2.0)
+                    controller.setCenter(GeoPoint(55.0, -30.0))
+                    carte.value = this
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+            update = { vue ->
+                val trace = if (depart != null && arrivee != null) {
+                    GrandCercle.points(depart.lat, depart.lon, arrivee.lat, arrivee.lon, 128)
+                        .map { GeoPoint(it.first, it.second) }
+                } else {
+                    emptyList()
+                }
+
+                // Liseré blanc sous le trait bleu : l'arc reste visible sur les
+                // tuiles claires comme sur les océans.
+                val bord = calques.bord ?: Polyline(vue).also {
+                    it.outlinePaint.color = 0xFFFFFFFF.toInt()
+                    it.outlinePaint.strokeWidth = 10f
+                    vue.overlays.add(it)
+                    calques.bord = it
+                }
+                val coeur = calques.coeur ?: Polyline(vue).also {
+                    it.outlinePaint.color = 0xFF1E88E5.toInt()
+                    it.outlinePaint.strokeWidth = 5f
+                    vue.overlays.add(it)
+                    calques.coeur = it
+                }
+                bord.setPoints(trace)
+                coeur.setPoints(trace)
+
+                calques.depart = poserMarqueur(vue, calques.depart, depart, "Départ")
+                calques.arrivee = poserMarqueur(vue, calques.arrivee, arrivee, "Arrivée")
+
+                val avion = calques.avion ?: Marker(vue).apply {
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    setIcon(ContextCompat.getDrawable(contexte, R.drawable.ic_avion))
+                    setFlat(false)
+                    title = "Position"
+                }.also {
+                    vue.overlays.add(it)
+                    calques.avion = it
+                }
+                if (dernier != null) {
+                    avion.position = GeoPoint(dernier.lat, dernier.lon)
+                    avion.rotation = (dernier.capDeg ?: 0.0).toFloat()
+                    avion.isEnabled = true
+                } else {
+                    avion.isEnabled = false
+                }
+
+                // Cadrage initial sur l'arc entier, puis on laisse l'utilisateur
+                // libre de zoomer et de déplacer.
+                if (!cadre && trace.size >= 2) {
+                    vue.zoomToBoundingBox(
+                        BoundingBox.fromGeoPoints(trace).increaseByScale(1.12f),
+                        false,
+                    )
+                    cadre = true
+                }
+                vue.setMapOrientation(0f)
+                vue.invalidate()
+            },
+        )
+        LaunchedEffect(carte.value) { carte.value?.onResume() }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            carte.value?.onPause()
+            carte.value?.onDetach()
+        }
+    }
+}
+
+/** Calques de la vue trajet : arc (bord + cœur) et marqueurs. */
+private class CalquesTrajet {
+    var bord: Polyline? = null
+    var coeur: Polyline? = null
+    var depart: Marker? = null
+    var arrivee: Marker? = null
+    var avion: Marker? = null
+}
+
+/**
+ * Bandeau de la vue trajet : destination, heure d'arrivée, progression et
+ * distance restante. Les temps restants sont calculés à la vitesse sol
+ * courante ; l'heure locale est annoncée comme une estimation, faute de table
+ * de fuseaux horaires dans la base d'aéroports.
+ */
+@Composable
+private fun ResumeTrajet(
+    depart: Aeroport?,
+    arrivee: Aeroport?,
+    dernier: PointVol?,
+    points: List<PointVol>,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = Color(0xEE0B0F16),
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (arrivee == null) {
+                Text(
+                    "Choisis une destination pour voir la route complète.",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                return@Column
+            }
+
+            // Tout est calculé ici, avant la mise en page : les valeurs servent
+            // aussi bien au bloc de droite qu'à la barre de progression.
+            val total = if (depart != null) {
+                GrandCercle.distanceKm(depart.lat, depart.lon, arrivee.lat, arrivee.lon)
+            } else {
+                null
+            }
+            val fraction = if (depart != null && dernier != null) {
+                GrandCercle.fractionParcourue(
+                    depart.lat, depart.lon, arrivee.lat, arrivee.lon,
+                    dernier.lat, dernier.lon,
+                )
+            } else {
+                0.0
+            }
+            val restanteKm = total?.let { it * (1.0 - fraction) }
+            val vitesses = points.map { it.vitesseSolKmh }.filter { it > 80.0 }
+            val vitesseRetenue = when {
+                (dernier?.vitesseSolKmh ?: 0.0) > 80.0 -> dernier!!.vitesseSolKmh
+                vitesses.isNotEmpty() -> vitesses.average()
+                else -> null
+            }
+            val minutes = if (restanteKm != null && vitesseRetenue != null) {
+                (restanteKm / vitesseRetenue * 60.0).roundToInt()
+            } else {
+                null
+            }
+
+            Row(verticalAlignment = Alignment.Bottom) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "ARRIVÉE",
+                        color = Color(0xFF9AA7BC),
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 1.2.sp,
+                    )
+                    Text(
+                        arrivee.iata.ifBlank { arrivee.icao }.ifBlank { arrivee.code },
+                        color = Color.White,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        arrivee.ville.ifBlank { arrivee.nom },
+                        color = Color(0xFFC7D2E0),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        minutes?.let { "≈ " + heureEstimee(it, arrivee.lon) } ?: "—",
+                        color = Color(0xFFFFD54F),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        if (minutes != null) "heure locale estimée" else "heure inconnue",
+                        color = Color(0xFF9AA7BC),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    if (minutes != null) {
+                        Text(
+                            dureeTexte(minutes),
+                            color = Color(0xFFC7D2E0),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+
+            if (depart != null && total != null && total > 0.0) {
+                LinearProgressIndicator(
+                    progress = { fraction.toFloat().coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(8.dp),
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        "${distanceTexte(total * fraction)} parcourus",
+                        color = Color(0xFFC7D2E0),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${distanceTexte(total * (1.0 - fraction))} restants · " +
+                            "${(fraction * 100).roundToInt()} %",
+                        color = Color(0xFFC7D2E0),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Heure d'arrivée estimée, exprimée dans le fuseau approximatif de la longitude. */
+private fun heureEstimee(minutes: Int, longitudeArrivee: Double): String {
+    val arrivee = java.time.Instant.now().plusSeconds(minutes * 60L)
+    val decalage = GrandCercle.decalageHoraireEstime(longitudeArrivee)
+    val heure = java.time.LocalTime.ofInstant(arrivee, java.time.ZoneOffset.ofHours(decalage))
+    return "%02d:%02d".format(heure.hour, heure.minute)
+}
+
+/** « 5 h 12 » ou « 48 min ». */
+private fun dureeTexte(minutes: Int): String {
+    if (minutes < 60) return "$minutes min"
+    return "${minutes / 60} h ${(minutes % 60).toString().padStart(2, '0')}"
+}
+
+/** Distance lisible : « 3 210 km ». */
+private fun distanceTexte(km: Double): String {
+    val arrondi = km.roundToInt()
+    return "%,d km".format(java.util.Locale.FRANCE, arrondi).replace('\u202F', ' ')
 }
