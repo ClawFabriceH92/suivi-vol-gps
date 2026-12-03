@@ -8,6 +8,7 @@ import android.view.WindowManager
 import android.os.Looper
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -377,6 +378,53 @@ private fun DialogueAeroports(
  * bandeau de mesures calculées via [VolSuivi], et arrêt du suivi. L'écran reste
  * allumé pendant tout le vol.
  */
+/**
+ * Bouton de la barre du bas : fond translucide sombre, texte court, une seule
+ * ligne. Les OutlinedButton de Material juraient sur la carte (pastel + violet)
+ * et coupaient les libellés en deux.
+ */
+@Composable
+private fun BoutonBarre(
+    texte: String,
+    modifier: Modifier = Modifier,
+    actif: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val fond = when {
+        danger -> Color(0x4DFF6B5E)
+        actif -> Color(0x3D2E7DF6)
+        else -> Color(0x1FFFFFFF)
+    }
+    val bord = when {
+        danger -> Color(0x99FF8A80)
+        actif -> Color(0x992E7DF6)
+        else -> Color(0x33FFFFFF)
+    }
+    val couleurTexte = when {
+        danger -> Color(0xFFFFB4AB)
+        actif -> Color(0xFFBBDEFB)
+        else -> Color(0xFFE6EDF5)
+    }
+    Surface(
+        color = fond,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, bord),
+        modifier = modifier.height(46.dp).clickable(onClick = onClick),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                texte,
+                color = couleurTexte,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EcranSuiviVol(
@@ -563,36 +611,37 @@ fun EcranSuiviVol(
 
         if (!vueTrajet) BandeauVol(ecran = ecran, onCorriger = { dialogueCorrection = true })
 
-        // Barre d'actions compacte : plus de bouton Arrêter pleine largeur sous
-        // le pouce, où un cahot suffisait à clôturer le vol.
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Barre d'actions compacte, posée sur un fond sombre : les boutons
+        // Material par défaut sortaient en pastel violet sur la carte, avec le
+        // texte coupé en deux quand le libellé était long.
+        Surface(
+            color = Color(0xE60B0F16),
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         ) {
-            OutlinedButton(onClick = { feuilleAffichage = true }, modifier = Modifier.weight(1f)) {
-                Text("Affichage")
-            }
-            OutlinedButton(
-                onClick = {
+            Row(
+                Modifier.fillMaxWidth().padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BoutonBarre("Affichage", Modifier.weight(1f)) { feuilleAffichage = true }
+                BoutonBarre(
+                    texte = if (modeEdition) "Terminé" else "Cadrans",
+                    modifier = Modifier.weight(1f),
+                    actif = modeEdition,
+                ) {
                     if (!modeEdition && !montrerCadrans) onMode(ModeAffichage.DEUX)
                     modeEdition = !modeEdition
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (modeEdition) "Terminé" else "Cadrans")
-            }
-            OutlinedButton(
-                onClick = { vueTrajet = !vueTrajet },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(if (vueTrajet) "Retour" else "Trajet")
-            }
-            Button(
-                onClick = { confirmerArret = true },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Arrêter")
+                }
+                BoutonBarre(
+                    texte = if (vueTrajet) "Retour" else "Trajet",
+                    modifier = Modifier.weight(1f),
+                    actif = vueTrajet,
+                ) { vueTrajet = !vueTrajet }
+                BoutonBarre(
+                    texte = "Arrêter",
+                    modifier = Modifier.weight(1f),
+                    danger = true,
+                ) { confirmerArret = true }
             }
         }
     }
