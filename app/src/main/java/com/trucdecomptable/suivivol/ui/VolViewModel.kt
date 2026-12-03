@@ -103,6 +103,14 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     fun setTransparence(pourcent: Int) =
         majReglages { it.copy(transparenceCadrans = pourcent.coerceIn(0, 100)) }
 
+    /** Enregistre la position ou la taille d'un cadran après un geste. */
+    fun deplacerCadran(id: String, placement: com.trucdecomptable.suivivol.data.PlacementCadran) =
+        majReglages { it.copy(placements = it.placements + (id to placement.borner())) }
+
+    /** Remet la grille 2 x 2 d'origine. */
+    fun reinitialiserCadrans() =
+        majReglages { it.copy(placements = com.trucdecomptable.suivivol.data.PLACEMENTS_DEFAUT) }
+
     private fun majReglages(transform: (ReglagesVol) -> ReglagesVol) {
         val nouveau = transform(_reglages.value)
         _reglages.value = nouveau

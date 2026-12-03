@@ -2,6 +2,8 @@ package com.trucdecomptable.suivivol.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Ce que l'utilisateur veut voir pendant le vol. */
 enum class ModeAffichage {
@@ -16,6 +18,47 @@ enum class ModeAffichage {
 }
 
 /**
+ * Position et taille d'un cadran, exprimées en fractions du conteneur.
+ *
+ * Les fractions, et non des pixels, permettent de retrouver la même disposition
+ * sur un autre téléphone ou après une rotation. [cx] et [cy] désignent le CENTRE
+ * du cadran, [taille] son côté en fraction de la largeur du conteneur.
+ */
+data class PlacementCadran(
+    val cx: Float = 0.5f,
+    val cy: Float = 0.5f,
+    val taille: Float = 0.42f,
+) {
+    fun borner(): PlacementCadran = PlacementCadran(
+        cx = cx.coerceIn(0.05f, 0.95f),
+        cy = cy.coerceIn(0.05f, 0.95f),
+        taille = taille.coerceIn(TAILLE_MIN, TAILLE_MAX),
+    )
+
+    companion object {
+        const val TAILLE_MIN = 0.26f
+        const val TAILLE_MAX = 0.62f
+    }
+}
+
+/** Identifiants stables des quatre cadrans (sert aussi de clé de stockage). */
+object Cadrans {
+    const val CAP = "cap"
+    const val VARIO = "vario"
+    const val VITESSE = "vitesse"
+    const val ALTITUDE = "altitude"
+    val TOUS = listOf(CAP, VARIO, VITESSE, ALTITUDE)
+}
+
+/** Disposition 2 x 2 d'origine, utilisée tant que l'utilisateur n'a rien bougé. */
+val PLACEMENTS_DEFAUT: Map<String, PlacementCadran> = mapOf(
+    Cadrans.CAP to PlacementCadran(0.27f, 0.27f, 0.42f),
+    Cadrans.VARIO to PlacementCadran(0.73f, 0.27f, 0.42f),
+    Cadrans.VITESSE to PlacementCadran(0.27f, 0.73f, 0.42f),
+    Cadrans.ALTITUDE to PlacementCadran(0.73f, 0.73f, 0.42f),
+)
+
+/**
  * Réglages d'affichage de l'écran de vol.
  *
  * [transparenceCadrans] est l'opacité des panneaux de cadrans en pourcentage :
@@ -27,6 +70,7 @@ data class ReglagesVol(
     val alterne: Boolean = false,
     val dureeAlternanceSec: Int = 10,
     val transparenceCadrans: Int = 85,
+    val placements: Map<String, PlacementCadran> = PLACEMENTS_DEFAUT,
 )
 
 /** Durées proposées pour le mode alterné. */
@@ -47,6 +91,7 @@ class ReglagesVolStore(context: Context) {
         alterne = prefs.getBoolean("alterne", false),
         dureeAlternanceSec = prefs.getInt("duree_alternance", 10),
         transparenceCadrans = prefs.getInt("transparence", 85).coerceIn(0, 100),
+        placements = lirePlacements(prefs.getString("placements_cadrans", null)),
     )
 
     fun enregistrer(reglages: ReglagesVol) {
@@ -55,6 +100,48 @@ class ReglagesVolStore(context: Context) {
             .putBoolean("alterne", reglages.alterne)
             .putInt("duree_alternance", reglages.dureeAlternanceSec)
             .putInt("transparence", reglages.transparenceCadrans)
+            .putString("placements_cadrans", ecrirePlacements(reglages.placements))
             .apply()
+    }
+
+    /**
+     * Relit les placements enregistrés. Toute valeur illisible ou incomplète
+     * retombe sur la disposition par défaut : une préférence corrompue ne doit
+     * jamais empêcher l'écran de vol de s'afficher.
+     */
+    private fun lirePlacements(brut: String?): Map<String, PlacementCadran> {
+        if (brut.isNullOrBlank()) return PLACEMENTS_DEFAUT
+        return try {
+            val tableau = JSONArray(brut)
+            val lus = mutableMapOf<String, PlacementCadran>()
+            for (i in 0 until tableau.length()) {
+                val objet = tableau.optJSONObject(i) ?: continue
+                val id = objet.optString("id", "")
+                if (id !in Cadrans.TOUS) continue
+                lus[id] = PlacementCadran(
+                    cx = objet.optDouble("cx", 0.5).toFloat(),
+                    cy = objet.optDouble("cy", 0.5).toFloat(),
+                    taille = objet.optDouble("taille", 0.42).toFloat(),
+                ).borner()
+            }
+            if (lus.keys.containsAll(Cadrans.TOUS)) lus else PLACEMENTS_DEFAUT
+        } catch (_: Throwable) {
+            PLACEMENTS_DEFAUT
+        }
+    }
+
+    private fun ecrirePlacements(placements: Map<String, PlacementCadran>): String {
+        val tableau = JSONArray()
+        Cadrans.TOUS.forEach { id ->
+            val p = placements[id] ?: PLACEMENTS_DEFAUT.getValue(id)
+            tableau.put(
+                JSONObject()
+                    .put("id", id)
+                    .put("cx", p.cx.toDouble())
+                    .put("cy", p.cy.toDouble())
+                    .put("taille", p.taille.toDouble()),
+            )
+        }
+        return tableau.toString()
     }
 }

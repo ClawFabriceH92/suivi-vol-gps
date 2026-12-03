@@ -154,6 +154,10 @@ private fun Racine() {
             rechercher = vueModele::rechercher,
             corrigerArrivee = vueModele::corrigerArrivee,
             arreterSuivi = vueModele::arreterSuivi,
+            onMode = vueModele::setModeAffichage,
+            onTransparence = vueModele::setTransparence,
+            onPlacement = vueModele::deplacerCadran,
+            onReinitialiserCadrans = vueModele::reinitialiserCadrans,
         )
         ECRAN_ARRIVEE -> EcranArrivee(
             ecran = ecran,

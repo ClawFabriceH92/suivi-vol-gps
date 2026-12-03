@@ -2,17 +2,25 @@ package com.trucdecomptable.suivivol.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -24,13 +32,19 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.trucdecomptable.suivivol.data.Cadrans
+import com.trucdecomptable.suivivol.data.PLACEMENTS_DEFAUT
+import com.trucdecomptable.suivivol.data.PlacementCadran
 import com.trucdecomptable.suivivol.vol.CadranMath
 import com.trucdecomptable.suivivol.vol.PointVol
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 
 // --- Palette d'instruments : fonds sombres, aiguille rouge, plages normalisées ---
@@ -48,24 +62,25 @@ private val TEXTE_CADRAN = Color(0xFFE9EFF8)
 private val TEXTE_DISCRET = Color(0xFF8FA0BA)
 private val VERT_PLAGE = Color(0xFF35D07F)
 private val JAUNE_PLAGE = Color(0xFFF2C14E)
-private val BLANC_PLAGE = Color(0xFFD5DEEA)
+
+/** Côté minimal d'un cadran : en dessous, les graduations deviennent illisibles. */
+private val COTE_MIN_CADRAN = 118.dp
 
 /** Plage colorée d'un cadran (début, fin, couleur). */
 private data class Plage(val debut: Double, val fin: Double, val couleur: Color)
 
 /**
- * Tableau de bord « avion » : uniquement des cadrans, sans carte ni texte long.
+ * Tableau de bord « avion » : quatre instruments posés librement sur la carte.
  *
- * Quatre instruments, disposés en grille :
- * 1. cap (rose des vents complète, aiguille qui suit le cap GPS),
- * 2. variomètre (vitesse verticale, -10 à +10 m/s),
- * 3. vitesse sol (0 à 300 km/h, plages façon badin),
- * 4. altitude (0 à 5 000 m).
+ * Les positions et les tailles viennent de [placements], exprimées en fractions
+ * du conteneur et persistées, donc identiques d'un téléphone à l'autre. En
+ * [modeEdition], chaque cadran se déplace au doigt et se redimensionne par sa
+ * poignée en bas à droite. Hors édition, les cadrans ne consomment AUCUN geste :
+ * la carte reste manipulable dessous, y compris en pinçant sur un cadran.
  *
- * Rendu d'instrument réel : lunette métallique, face en dégradé radial,
- * graduations hiérarchisées, plages colorées, aiguille effilée avec contrepoids
- * et moyeu, ombre portée discrète. Une valeur inconnue affiche « — » et
- * l'aiguille reste au repos, jamais au hasard.
+ * [plafondAltitude] et [plafondVitesse] viennent du maximum observé pendant le
+ * vol : les échelles restent lisibles pour un avion léger (0 à 5 000 m) comme
+ * pour un liner (0 à 12 000 m), sans que l'aiguille reste collée au début.
  */
 @Composable
 fun TableauDeBord(
@@ -73,106 +88,210 @@ fun TableauDeBord(
     modifier: Modifier = Modifier,
     /** Opacité des panneaux, en pourcentage : 100 = opaques, 0 = invisibles. */
     opacitePanneaux: Int = 85,
+    placements: Map<String, PlacementCadran> = PLACEMENTS_DEFAUT,
+    modeEdition: Boolean = false,
+    plafondAltitude: Double = 0.0,
+    plafondVitesse: Double = 0.0,
+    onPlacement: (String, PlacementCadran) -> Unit = { _, _ -> },
 ) {
-    Column(
-        modifier.fillMaxSize().padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            PanneauCadran(Modifier.weight(1f).aspectRatio(1f), opacitePanneaux) {
-                CadranCap(cap = dernier?.capDeg, modifier = Modifier.fillMaxSize())
-            }
-            PanneauCadran(Modifier.weight(1f).aspectRatio(1f), opacitePanneaux) {
-                CadranInstrument(
-                    titre = "VARIOMÈTRE",
-                    unite = "m/s",
-                    valeurTexte = CadranMath.libelleVitesseVerticale(dernier?.vitesseVerticaleMs),
-                    valeur = dernier?.vitesseVerticaleMs,
-                    min = -10.0,
-                    max = 10.0,
-                    pasGraduation = 2.0,
-                    pasEtiquette = 2.0,
-                    angleDebut = -120.0,
-                    angleFin = 120.0,
-                    plages = listOf(
-                        Plage(-10.0, -2.0, VERT_PLAGE),
-                        Plage(2.0, 10.0, VERT_PLAGE),
+    val alpha = opacitePanneaux.coerceIn(0, 100) / 100f * 0.94f
+    val densite = LocalDensity.current
+
+    BoxWithConstraints(modifier) {
+        val largeur = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val hauteur = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val coteMinPx = with(densite) { COTE_MIN_CADRAN.toPx() }
+        val coteMaxPx = (min(largeur, hauteur) * 0.92f).coerceAtLeast(coteMinPx)
+        // Poignée de redimensionnement : 44 dp de côté, la taille d'un doigt.
+        val poigneePx = with(densite) { 44.dp.toPx() }
+
+        Cadrans.TOUS.forEach { id ->
+            val place = placements[id] ?: PLACEMENTS_DEFAUT.getValue(id)
+
+            // Décalages du geste en cours : appliqués par-dessus la position
+            // enregistrée, puis validés une seule fois au relâchement.
+            var deplacement by remember(id) { mutableStateOf(Offset.Zero) }
+            var gainTaille by remember(id) { mutableStateOf(0f) }
+            var redimensionne by remember(id) { mutableStateOf(false) }
+
+            val taillePx = (place.taille * largeur + gainTaille).coerceIn(coteMinPx, coteMaxPx)
+            val centreX = place.cx * largeur + deplacement.x
+            val centreY = place.cy * hauteur + deplacement.y
+            val gauche = (centreX - taillePx / 2f).coerceIn(0f, (largeur - taillePx).coerceAtLeast(0f))
+            val haut = (centreY - taillePx / 2f).coerceIn(0f, (hauteur - taillePx).coerceAtLeast(0f))
+            val cote = with(densite) { taillePx.toDp() }
+
+            Box(
+                Modifier
+                    .offset(x = with(densite) { gauche.toDp() }, y = with(densite) { haut.toDp() })
+                    .size(cote)
+                    .then(
+                        if (!modeEdition) {
+                            Modifier
+                        } else {
+                            Modifier.pointerInput(id, modeEdition, largeur, hauteur) {
+                                detectDragGestures(
+                                    onDragStart = { depart ->
+                                        // Doigt posé dans la poignée : on redimensionne.
+                                        redimensionne = depart.x > size.width - poigneePx &&
+                                            depart.y > size.height - poigneePx
+                                    },
+                                    onDragEnd = {
+                                        val nouveau = PlacementCadran(
+                                            cx = place.cx + deplacement.x / largeur,
+                                            cy = place.cy + deplacement.y / hauteur,
+                                            taille = if (redimensionne) {
+                                                place.taille + gainTaille / largeur
+                                            } else {
+                                                place.taille
+                                            },
+                                        ).borner()
+                                        onPlacement(id, nouveau)
+                                        deplacement = Offset.Zero
+                                        gainTaille = 0f
+                                    },
+                                    onDragCancel = {
+                                        deplacement = Offset.Zero
+                                        gainTaille = 0f
+                                    },
+                                    onDrag = { changement, delta ->
+                                        changement.consume()
+                                        if (redimensionne) {
+                                            gainTaille += (delta.x + delta.y) / 2f
+                                        } else {
+                                            deplacement += delta
+                                        }
+                                    },
+                                )
+                            }
+                        },
                     ),
+            ) {
+                PanneauCadran(
+                    opacite = alpha,
+                    enEdition = modeEdition,
                     modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            PanneauCadran(Modifier.weight(1f).aspectRatio(1f), opacitePanneaux) {
-                CadranInstrument(
-                    titre = "VITESSE SOL",
-                    unite = "km/h",
-                    valeurTexte = CadranMath.libelleVitesse(dernier?.vitesseSolKmh),
-                    valeur = dernier?.vitesseSolKmh,
-                    // Échelle calée sur la réalité : un biréacteur croise vers
-                    // 800-900 km/h, un cadran plafonné à 300 serait toujours en butée.
-                    min = 0.0,
-                    max = 1000.0,
-                    pasGraduation = 50.0,
-                    pasEtiquette = 200.0,
-                    angleDebut = -130.0,
-                    angleFin = 130.0,
-                    // Bande de croisière usuelle, le reste de l'échelle en blanc.
-                    plages = listOf(
-                        Plage(0.0, 1000.0, BLANC_PLAGE),
-                        Plage(700.0, 950.0, VERT_PLAGE),
-                    ),
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            PanneauCadran(Modifier.weight(1f).aspectRatio(1f), opacitePanneaux) {
-                CadranInstrument(
-                    titre = "ALTITUDE",
-                    unite = "m",
-                    valeurTexte = CadranMath.libelleAltitude(dernier?.altitudeM),
-                    valeur = dernier?.altitudeM,
-                    // Jusqu'à 12 000 m : altitude de croisière des longs-courriers.
-                    min = 0.0,
-                    max = 12000.0,
-                    pasGraduation = 500.0,
-                    pasEtiquette = 3000.0,
-                    angleDebut = -130.0,
-                    angleFin = 130.0,
-                    plages = listOf(
-                        Plage(0.0, 12000.0, BLANC_PLAGE),
-                        Plage(9000.0, 12000.0, Color(0xFF90CAF9)),
-                    ),
-                    modifier = Modifier.fillMaxSize(),
-                )
+                ) {
+                    when (id) {
+                        Cadrans.CAP -> CadranCap(
+                            cap = dernier?.capDeg,
+                            alpha = alpha,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+
+                        Cadrans.VARIO -> CadranInstrument(
+                            titre = "VARIOMÈTRE",
+                            unite = "m/s",
+                            valeurTexte = CadranMath.libelleVitesseVerticale(dernier?.vitesseVerticaleMs),
+                            valeur = dernier?.vitesseVerticaleMs,
+                            min = -5.0,
+                            max = 5.0,
+                            pasGraduation = 0.5,
+                            pasEtiquette = 1.0,
+                            angleDebut = -120.0,
+                            angleFin = 120.0,
+                            // Vert au palier : c'est la zone où l'on veut rester.
+                            plages = listOf(Plage(-1.0, 1.0, VERT_PLAGE)),
+                            // Aiguille lissée : sans cela le bruit GPS la fait
+                            // trembler de plus d'un m/s en turbulence.
+                            lissage = 0.28f,
+                            alpha = alpha,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+
+                        Cadrans.VITESSE -> {
+                            val maxVitesse = if (plafondVitesse > 280.0) 1000.0 else 300.0
+                            CadranInstrument(
+                                titre = "VITESSE SOL",
+                                unite = "km/h",
+                                valeurTexte = CadranMath.libelleVitesse(dernier?.vitesseSolKmh),
+                                valeur = dernier?.vitesseSolKmh,
+                                min = 0.0,
+                                max = maxVitesse,
+                                pasGraduation = if (maxVitesse > 500) 50.0 else 10.0,
+                                pasEtiquette = if (maxVitesse > 500) 200.0 else 50.0,
+                                angleDebut = -130.0,
+                                angleFin = 130.0,
+                                plages = if (maxVitesse > 500) {
+                                    listOf(Plage(700.0, 950.0, VERT_PLAGE))
+                                } else {
+                                    listOf(Plage(180.0, 260.0, VERT_PLAGE))
+                                },
+                                alpha = alpha,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        else -> {
+                            val maxAltitude = if (plafondAltitude > 4500.0) 12000.0 else 5000.0
+                            CadranInstrument(
+                                titre = "ALTITUDE",
+                                unite = "m",
+                                valeurTexte = CadranMath.libelleAltitude(dernier?.altitudeM),
+                                valeur = dernier?.altitudeM,
+                                min = 0.0,
+                                max = maxAltitude,
+                                pasGraduation = if (maxAltitude > 6000) 500.0 else 100.0,
+                                pasEtiquette = if (maxAltitude > 6000) 3000.0 else 1000.0,
+                                angleDebut = -130.0,
+                                angleFin = 130.0,
+                                plages = if (maxAltitude > 6000) {
+                                    listOf(Plage(9000.0, 12000.0, Color(0xFF90CAF9)))
+                                } else {
+                                    emptyList()
+                                },
+                                alpha = alpha,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 /**
- * Panneau translucide derrière chaque cadran : la carte reste visible entre les
- * instruments, mais les aiguilles restent lisibles sur les tuiles.
+ * Panneau derrière chaque cadran, translucide pour laisser voir la carte. En
+ * édition, un liseré bleu et une poignée signalent qu'il est manipulable.
  */
 @Composable
 private fun PanneauCadran(
     modifier: Modifier = Modifier,
-    opacitePourcent: Int = 85,
+    opacite: Float = 0.85f,
+    enEdition: Boolean = false,
     contenu: @Composable () -> Unit,
 ) {
-    val alpha = opacitePourcent.coerceIn(0, 100) / 100f * 0.94f
     Surface(
-        color = FOND_CADRAN.copy(alpha = alpha),
+        color = FOND_CADRAN.copy(alpha = opacite.coerceIn(0f, 1f)),
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Color(0x40FFFFFF)),
+        border = BorderStroke(
+            width = if (enEdition) 2.dp else 1.dp,
+            color = if (enEdition) Color(0xCC4DA3FF) else Color(0x40FFFFFF),
+        ),
         modifier = modifier,
     ) {
-        contenu()
+        Box(Modifier.fillMaxSize()) {
+            contenu()
+            if (enEdition) {
+                // Poignée de redimensionnement, dessinée dans le coin bas droit.
+                Canvas(Modifier.align(Alignment.BottomEnd).size(22.dp)) {
+                    val trait = 2.5.dp.toPx()
+                    drawLine(
+                        color = Color(0xFF4DA3FF),
+                        start = Offset(size.width, size.height * 0.30f),
+                        end = Offset(size.width * 0.30f, size.height),
+                        strokeWidth = trait,
+                    )
+                    drawLine(
+                        color = Color(0xFF4DA3FF),
+                        start = Offset(size.width, size.height * 0.62f),
+                        end = Offset(size.width * 0.62f, size.height),
+                        strokeWidth = trait,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -181,7 +300,7 @@ private fun PanneauCadran(
  * fixe, comme sur un instrument réel. Le chiffre lu en haut est le cap.
  */
 @Composable
-private fun CadranCap(cap: Double?, modifier: Modifier = Modifier) {
+private fun CadranCap(cap: Double?, alpha: Float = 1f, modifier: Modifier = Modifier) {
     val utilisable = CadranMath.valeurUtilisable(cap)
     val capNormalise = if (utilisable) CadranMath.capNormalise(cap!!) else 0.0
 
@@ -190,8 +309,8 @@ private fun CadranCap(cap: Double?, modifier: Modifier = Modifier) {
             val rayon = size.minDimension / 2f * 0.93f
             val centre = Offset(size.width / 2f, size.height / 2f)
 
-            dessinerLunette(centre, rayon)
-            dessinerFace(centre, rayon * 0.90f)
+            dessinerLunette(centre, rayon, alpha)
+            dessinerFace(centre, rayon * 0.90f, alpha)
 
             // La carte tourne à l'opposé du cap : le repère du haut donne le cap.
             rotate(degrees = -capNormalise.toFloat(), pivot = centre) {
@@ -220,25 +339,24 @@ private fun CadranCap(cap: Double?, modifier: Modifier = Modifier) {
                         270 -> "O"
                         else -> null
                     }
-                    val p = pointSurCercle(centre, rayon * 0.60f, degre.toDouble())
                     if (cardinal != null) {
                         texteCadran(
                             cardinal,
-                            p,
-                            taille = rayon * 0.19f,
+                            pointSurCercle(centre, rayon * 0.60f, degre.toDouble()),
+                            taille = rayon * 0.20f,
                             couleur = if (cardinal == "N") AIGUILLE else TEXTE_CADRAN,
                             gras = true,
-                            decalageY = rayon * 0.065f,
+                            decalageY = rayon * 0.070f,
                         )
                     } else {
                         texteCadran(
                             "%02d".format(degre / 10),
                             pointSurCercle(centre, rayon * 0.62f, degre.toDouble()),
-                            taille = rayon * 0.135f,
+                            taille = rayon * 0.155f,
                             // Ces chiffres tournent avec la carte : il leur faut
                             // plus de contraste que les libellés fixes.
                             couleur = Color(0xFFB4C2D8),
-                            decalageY = rayon * 0.045f,
+                            decalageY = rayon * 0.050f,
                         )
                     }
                 }
@@ -300,17 +418,32 @@ private fun CadranInstrument(
     angleDebut: Double,
     angleFin: Double,
     plages: List<Plage> = emptyList(),
+    /** 1 = aucune inertie ; 0,28 environ = aiguille stable sur quelques secondes. */
+    lissage: Float = 1f,
+    alpha: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     val utilisable = CadranMath.valeurUtilisable(valeur)
+
+    // Aiguille lissée, chiffre laissé brut : le texte reste exact, l'aiguille
+    // ne tremble plus au bruit du GPS.
+    var lissee by remember { mutableStateOf<Double?>(null) }
+    LaunchedEffect(valeur) {
+        lissee = when {
+            valeur == null -> null
+            lissee == null -> valeur
+            else -> lissee!! + lissage * (valeur - lissee!!)
+        }
+    }
+    val valeurAiguille = lissee ?: valeur
 
     Column(modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Canvas(Modifier.fillMaxWidth().weight(1f)) {
             val rayon = size.minDimension / 2f * 0.93f
             val centre = Offset(size.width / 2f, size.height / 2f)
 
-            dessinerLunette(centre, rayon)
-            dessinerFace(centre, rayon * 0.90f)
+            dessinerLunette(centre, rayon, alpha)
+            dessinerFace(centre, rayon * 0.90f, alpha)
 
             // Plages colorées, juste à l'intérieur de la lunette.
             plages.forEach { plage ->
@@ -348,15 +481,15 @@ private fun CadranInstrument(
                     texteCadran(
                         etiquette(graduation, pasEtiquette),
                         pTexte,
-                        taille = rayon * 0.165f,
+                        taille = rayon * 0.185f,
                         couleur = TEXTE_CADRAN,
-                        decalageY = rayon * 0.055f,
+                        decalageY = rayon * 0.060f,
                     )
                 }
                 graduation += pasGraduation
             }
-            if (utilisable) {
-                val angle = CadranMath.angleAiguille(valeur!!, min, max, angleDebut, angleFin)
+            if (utilisable && valeurAiguille != null) {
+                val angle = CadranMath.angleAiguille(valeurAiguille, min, max, angleDebut, angleFin)
                 dessinerAiguille(centre, rayon, angle, longueurAvant = 0.795f, longueurArriere = 0.18f)
             } else {
                 dessinerMoyeu(centre, rayon)
@@ -367,19 +500,24 @@ private fun CadranInstrument(
             color = TEXTE_CADRAN,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
-            fontSize = 15.sp,
+            fontSize = 16.sp,
         )
-        Text("$titre · $unite", color = TEXTE_DISCRET, fontSize = 9.sp, letterSpacing = 1.1.sp)
+        Text("$titre · $unite", color = TEXTE_DISCRET, fontSize = 9.5.sp, letterSpacing = 1.1.sp)
     }
 }
 
 // ------------------------------------------------------------------ dessin
 
 /** Lunette métallique : anneau clair en haut, sombre en bas. */
-private fun DrawScope.dessinerLunette(centre: Offset, rayon: Float) {
+private fun DrawScope.dessinerLunette(centre: Offset, rayon: Float, alpha: Float = 1f) {
+    if (alpha <= 0.01f) return
     drawCircle(
         brush = Brush.linearGradient(
-            colors = listOf(LUNETTE_HAUTE, LUNETTE, FOND_CADRE),
+            colors = listOf(
+                LUNETTE_HAUTE.voile(alpha),
+                LUNETTE.voile(alpha),
+                FOND_CADRE.voile(alpha),
+            ),
             start = Offset(centre.x - rayon, centre.y - rayon),
             end = Offset(centre.x + rayon, centre.y + rayon),
         ),
@@ -387,14 +525,25 @@ private fun DrawScope.dessinerLunette(centre: Offset, rayon: Float) {
         center = centre,
     )
     // Filet intérieur : sépare la lunette de la face.
-    drawCircle(color = Color(0xFF05070B), radius = rayon * 0.90f, center = centre, style = Stroke(width = 2f))
+    drawCircle(
+        color = Color(0xFF05070B).voile(alpha),
+        radius = rayon * 0.90f,
+        center = centre,
+        style = Stroke(width = 2f),
+    )
 }
 
-/** Face du cadran : dégradé radial, plus clair au centre. */
-private fun DrawScope.dessinerFace(centre: Offset, rayon: Float) {
+/**
+ * Face du cadran : dégradé radial, plus clair au centre.
+ *
+ * L'opacité est appliquée ICI, et pas seulement au panneau : sinon les disques
+ * restaient opaques et le réglage de transparence ne changeait rien à l'écran.
+ */
+private fun DrawScope.dessinerFace(centre: Offset, rayon: Float, alpha: Float = 1f) {
+    if (alpha <= 0.01f) return
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(FOND_DEGRADE, FOND_CADRAN),
+            colors = listOf(FOND_DEGRADE.voile(alpha), FOND_CADRAN.voile(alpha)),
             center = Offset(centre.x, centre.y - rayon * 0.18f),
             radius = rayon * 1.6f,
         ),
@@ -475,6 +624,9 @@ private fun DrawScope.texteCadran(
 }
 
 // ------------------------------------------------------------------ outils
+
+/** Couleur rendue translucide : sert aux disques du cadran. */
+private fun Color.voile(alpha: Float): Color = copy(alpha = this.alpha * alpha.coerceIn(0f, 1f))
 
 /** Point du cercle pour un angle « 0 = haut, sens horaire ». */
 private fun pointSurCercle(centre: Offset, rayon: Float, angleDeg: Double): Offset {

@@ -1,8 +1,10 @@
 package com.trucdecomptable.suivivol.ui
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
+import android.view.WindowManager
 import android.os.Looper
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,16 +30,23 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +72,7 @@ import androidx.core.content.FileProvider
 import com.trucdecomptable.suivivol.R
 import com.trucdecomptable.suivivol.data.Aeroport
 import com.trucdecomptable.suivivol.data.ModeAffichage
+import com.trucdecomptable.suivivol.data.PlacementCadran
 import com.trucdecomptable.suivivol.data.ReglagesVol
 import com.trucdecomptable.suivivol.data.SourceTuiles
 import com.trucdecomptable.suivivol.data.Geo
@@ -335,6 +345,7 @@ private fun DialogueAeroports(
  * bandeau de mesures calculées via [VolSuivi], et arrêt du suivi. L'écran reste
  * allumé pendant tout le vol.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EcranSuiviVol(
     ecran: EcranVol,
@@ -343,14 +354,37 @@ fun EcranSuiviVol(
     corrigerArrivee: (Aeroport) -> Unit,
     arreterSuivi: () -> Unit,
     onOuvrirParametres: () -> Unit,
+    onMode: (ModeAffichage) -> Unit = {},
+    onTransparence: (Int) -> Unit = {},
+    onPlacement: (String, PlacementCadran) -> Unit = { _, _ -> },
+    onReinitialiserCadrans: () -> Unit = {},
 ) {
     var dialogueCorrection by remember { mutableStateOf(false) }
+    var feuilleAffichage by remember { mutableStateOf(false) }
+    var modeEdition by remember { mutableStateOf(false) }
+    var confirmerArret by remember { mutableStateOf(false) }
 
-    // Écran maintenu allumé : on ne veut pas que la luminosité baisse en vol.
+    // Écran maintenu allumé ET à pleine luminosité : en plein soleil, régler la
+    // luminosité du téléphone ne suffit pas pour lire un cadran. Restaurée en
+    // sortant de l'écran de vol.
     val vue = LocalView.current
+    val fenetre = (LocalContext.current as? Activity)?.window
     DisposableEffect(Unit) {
         vue.keepScreenOn = true
-        onDispose { vue.keepScreenOn = false }
+        val attributs = fenetre?.attributes
+        val precedent = attributs?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        attributs?.let {
+            it.screenBrightness = 1f
+            fenetre?.attributes = it
+        }
+        onDispose {
+            vue.keepScreenOn = false
+            attributs?.let {
+                it.screenBrightness = precedent
+                fenetre?.attributes = it
+            }
+        }
     }
 
     // Mode alterné : on bascule entre cadrans et carte par créneaux.
@@ -375,6 +409,12 @@ fun EcranSuiviVol(
         ModeAffichage.DEUX -> !reglages.alterne || creneauCadrans
     }
 
+    // Plafonds observés pendant le vol : ils choisissent l'échelle des cadrans.
+    // Un avion léger garde ainsi une aiguille lisible au lieu de rester collée
+    // au premier vingtième de la course.
+    val plafondAltitude = ecran.points.maxOfOrNull { it.altitudeM ?: 0.0 } ?: 0.0
+    val plafondVitesse = ecran.points.maxOfOrNull { it.vitesseSolKmh } ?: 0.0
+
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
             if (montrerCarte) {
@@ -386,35 +426,148 @@ fun EcranSuiviVol(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            if (montrerCarte && montrerCadrans) {
-                // Voile léger : les tuiles restent lisibles, les cadrans se détachent.
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.22f)))
-            }
             if (montrerCadrans) {
                 TableauDeBord(
                     dernier = ecran.dernier,
                     modifier = Modifier.fillMaxSize(),
                     opacitePanneaux = reglages.transparenceCadrans,
+                    placements = reglages.placements,
+                    modeEdition = modeEdition,
+                    plafondAltitude = plafondAltitude,
+                    plafondVitesse = plafondVitesse,
+                    onPlacement = onPlacement,
                 )
             }
-            // Accès direct au paramétrage, y compris en plein vol.
+
+            // Réglage de l'affichage sans quitter l'écran : la feuille laisse les
+            // 45 % du haut visibles, on voit donc l'effet du curseur en direct.
             IconButton(
-                onClick = onOuvrirParametres,
-                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+                onClick = { feuilleAffichage = true },
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
             ) {
-                Icon(
-                    Icons.Filled.Settings,
-                    contentDescription = "Paramétrage",
-                    tint = Color.White,
-                )
+                Icon(Icons.Filled.Tune, contentDescription = "Affichage", tint = Color.White)
+            }
+
+            if (modeEdition) {
+                Surface(
+                    color = Color(0xCC0B0F16),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                ) {
+                    Row(
+                        Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Poignée en bas à droite pour la taille",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        TextButton(onClick = onReinitialiserCadrans) { Text("Réinitialiser") }
+                        TextButton(onClick = { modeEdition = false }) { Text("Terminé") }
+                    }
+                }
             }
         }
+
         BandeauVol(ecran = ecran, onCorriger = { dialogueCorrection = true })
-        Button(onClick = arreterSuivi, modifier = Modifier.fillMaxWidth().padding(12.dp)) {
-            Icon(Icons.Filled.Stop, null)
-            Spacer(Modifier.width(8.dp))
-            Text("Arrêter")
+
+        // Barre d'actions compacte : plus de bouton Arrêter pleine largeur sous
+        // le pouce, où un cahot suffisait à clôturer le vol.
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(onClick = { feuilleAffichage = true }, modifier = Modifier.weight(1f)) {
+                Text("Affichage")
+            }
+            OutlinedButton(
+                onClick = {
+                    if (!modeEdition && !montrerCadrans) onMode(ModeAffichage.DEUX)
+                    modeEdition = !modeEdition
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(if (modeEdition) "Terminé" else "Cadrans")
+            }
+            Button(
+                onClick = { confirmerArret = true },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("Arrêter")
+            }
         }
+    }
+
+    if (feuilleAffichage) {
+        ModalBottomSheet(onDismissRequest = { feuilleAffichage = false }) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "Affichage en vol",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        ModeAffichage.CARTE to "Carte seule",
+                        ModeAffichage.DEUX to "Les deux",
+                        ModeAffichage.CADRANS to "Cadrans",
+                    ).forEach { (mode, libelle) ->
+                        FilterChip(
+                            selected = reglages.mode == mode,
+                            onClick = { onMode(mode) },
+                            label = { Text(libelle) },
+                        )
+                    }
+                }
+                Text(
+                    "Transparence des cadrans : ${reglages.transparenceCadrans} %",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Slider(
+                    value = reglages.transparenceCadrans.toFloat(),
+                    onValueChange = { onTransparence(it.roundToInt()) },
+                    valueRange = 0f..100f,
+                )
+                Text(
+                    "À 100 % les cadrans sont opaques. À 0 % il ne reste que les " +
+                        "traits, les chiffres et les aiguilles posés sur la carte.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onReinitialiserCadrans, modifier = Modifier.weight(1f)) {
+                        Text("Réinitialiser les cadrans")
+                    }
+                    TextButton(onClick = { feuilleAffichage = false }, modifier = Modifier.weight(1f)) {
+                        Text("Fermer")
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmerArret) {
+        AlertDialog(
+            onDismissRequest = { confirmerArret = false },
+            title = { Text("Arrêter le suivi ?") },
+            text = { Text("Le journal GPX du vol reste enregistré et sera proposé à l'arrivée.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmerArret = false
+                        arreterSuivi()
+                    },
+                ) { Text("Arrêter le suivi", color = Color(0xFFFF6B5E)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmerArret = false }) { Text("Continuer le vol") }
+            },
+        )
     }
 
     if (dialogueCorrection) {
@@ -694,8 +847,15 @@ private fun CarteVol(
                 calques.depart = poserMarqueur(vue, calques.depart, depart, "Départ")
                 calques.arrivee = poserMarqueur(vue, calques.arrivee, arrivee, "Arrivée")
 
-                // Petit avion orienté au cap : la position se lit d'un coup
-                // d'œil, sans interpréter une punaise générique.
+                // Cap utilisable seulement en mouvement : à l'arrêt, le GPS
+                // n'a pas de route et la carte resterait orientée au hasard.
+                val vitesse = dernier?.vitesseSolKmh ?: 0.0
+                val cap = dernier?.capDeg
+                val routeEnHaut = cap != null && vitesse > 20.0
+
+                // Petit avion : la position se lit d'un coup d'œil, sans avoir à
+                // interpréter une punaise générique. Quand la carte est orientée
+                // route en haut, l'avion reste droit.
                 val avion = calques.avion ?: Marker(vue).apply {
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                     setIcon(ContextCompat.getDrawable(contexte, R.drawable.ic_avion))
@@ -707,30 +867,59 @@ private fun CarteVol(
                 }
                 if (dernier != null) {
                     avion.position = GeoPoint(dernier.lat, dernier.lon)
-                    avion.rotation = (dernier.capDeg ?: 0.0).toFloat()
+                    avion.rotation = if (routeEnHaut) 0f else (cap ?: 0.0).toFloat()
                     avion.isEnabled = true
                 } else {
                     avion.isEnabled = false
                 }
 
+                // Orientation route en haut : c'est ce qui faisait « bizarre »,
+                // la carte restait nord en haut et l'avion semblait partir de
+                // travers à chaque virage.
+                vue.setMapOrientation(if (routeEnHaut) -cap!!.toFloat() else 0f)
+
                 if (!aCadre.value) {
-                    val ancres = buildList {
-                        depart?.let { add(GeoPoint(it.lat, it.lon)) }
-                        arrivee?.let { add(GeoPoint(it.lat, it.lon)) }
-                        dernier?.let { add(GeoPoint(it.lat, it.lon)) }
-                    }
-                    when (ancres.size) {
-                        0 -> Unit // aucune position connue : vue par défaut.
-                        1 -> {
-                            vue.controller.setZoom(6.0)
-                            vue.controller.setCenter(ancres[0])
+                    when {
+                        // Priorité à la position : cadrer sur l'avion. Cadrer sur
+                        // départ + arrivée mettait la carte à l'échelle du pays,
+                        // où l'avion ne bougeait que de quelques pixels.
+                        dernier != null -> {
+                            vue.controller.setZoom(11.0)
+                            vue.controller.setCenter(GeoPoint(dernier.lat, dernier.lon))
                         }
-                        else -> vue.zoomToBoundingBox(
-                            BoundingBox.fromGeoPoints(ancres).increaseByScale(1.4f),
+                        depart != null && arrivee != null -> vue.zoomToBoundingBox(
+                            BoundingBox.fromGeoPoints(
+                                listOf(
+                                    GeoPoint(depart.lat, depart.lon),
+                                    GeoPoint(arrivee.lat, arrivee.lon),
+                                ),
+                            ).increaseByScale(1.4f),
                             false,
                         )
+                        depart != null -> {
+                            vue.controller.setZoom(8.0)
+                            vue.controller.setCenter(GeoPoint(depart.lat, depart.lon))
+                        }
+                        else -> Unit
                     }
-                    if (ancres.isNotEmpty()) aCadre.value = true
+                    aCadre.value = true
+                }
+
+                // Suivi souple : on recentre seulement quand l'avion sort du
+                // tiers central. Un recentrage systématique empêcherait toute
+                // manipulation manuelle de la carte.
+                if (dernier != null) {
+                    val position = GeoPoint(dernier.lat, dernier.lon)
+                    val ecran = vue.projection.toPixels(position, null)
+                    val margeX = vue.width * 0.22f
+                    val margeY = vue.height * 0.22f
+                    if (ecran != null && (
+                            ecran.x < margeX || ecran.x > vue.width - margeX ||
+                                ecran.y < margeY || ecran.y > vue.height - margeY
+                            )
+                    ) {
+                        vue.controller.animateTo(position)
+                    }
                 }
                 vue.invalidate()
             },

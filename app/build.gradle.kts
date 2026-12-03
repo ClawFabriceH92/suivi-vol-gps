@@ -50,8 +50,8 @@ android {
         applicationId = "com.fabrice.suivivol"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.5.4"
+        versionCode = 15
+        versionName = "0.6.0"
         resourceConfigurations += listOf("fr")
     }
 
