@@ -395,6 +395,7 @@ fun EcranSuiviVol(
     var modeEdition by remember { mutableStateOf(false) }
     var confirmerArret by remember { mutableStateOf(false) }
     var vueTrajet by remember { mutableStateOf(false) }
+    var globe by remember { mutableStateOf(false) }
 
     // Écran maintenu allumé ET à pleine luminosité : en plein soleil, régler la
     // luminosité du téléphone ne suffit pas pour lire un cadran. Restaurée en
@@ -450,12 +451,37 @@ fun EcranSuiviVol(
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
             if (vueTrajet) {
+                if (globe) {
+                    VueGlobe(
+                        depart = ecran.depart,
+                        arrivee = ecran.arrivee,
+                        dernier = ecran.dernier,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
                 CarteTrajet(
                     depart = ecran.depart,
                     arrivee = ecran.arrivee,
                     dernier = ecran.dernier,
                     modifier = Modifier.fillMaxSize(),
                 )
+                }
+                // Bascule carte / globe, en bas à droite : en haut, le bandeau
+                // du trajet recouvrait le bouton.
+                Surface(
+                    color = Color(0xDD0B0F16),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 12.dp),
+                ) {
+                    TextButton(onClick = { globe = !globe }) {
+                        Text(
+                            if (globe) "Vue carte" else "Vue globe",
+                            color = Color.White,
+                        )
+                    }
+                }
                 ResumeTrajet(
                     depart = ecran.depart,
                     arrivee = ecran.arrivee,

@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -440,7 +441,14 @@ private fun CadranCap(cap: Double?, alpha: Float = 1f, modifier: Modifier = Modi
                 )
             }
         }
-        Text("CAP", color = TEXTE_DISCRET, fontSize = 9.5.sp, letterSpacing = 1.4.sp)
+        Text(
+            "CAP",
+            color = TEXTE_DISCRET,
+            fontSize = 9.sp,
+            letterSpacing = 1.2.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
     }
 }
 
@@ -541,8 +549,22 @@ private fun CadranInstrument(
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
             fontSize = 16.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
         )
-        Text("$titre · $unite", color = TEXTE_DISCRET, fontSize = 9.5.sp, letterSpacing = 1.1.sp)
+        // Libellé sur deux lignes autorisées et centré : « VITESSE SOL · km/h »
+        // dépasse la largeur d'un cadran réduit, et une deuxième ligne alignée
+        // à gauche faisait déséquilibré.
+        Text(
+            "$titre · $unite",
+            color = TEXTE_DISCRET,
+            fontSize = 9.sp,
+            letterSpacing = 0.6.sp,
+            lineHeight = 11.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
     }
 }
 
