@@ -58,7 +58,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.trucdecomptable.suivivol.R
 import com.trucdecomptable.suivivol.data.Aeroport
 import com.trucdecomptable.suivivol.data.ModeAffichage
 import com.trucdecomptable.suivivol.data.ReglagesVol
@@ -646,56 +648,92 @@ private fun CarteVol(
     LaunchedEffect(dernier) {
         horsLigne = !reseauDisponible(contexte)
     }
+    // Calques gardés d'un point à l'autre : la liste complète était reconstruite
+    // à chaque seconde, ce qui faisait clignoter la carte en vol.
+    val calques = remember { CalquesCarte() }
 
     Box(modifier) {
         AndroidView(
-        factory = { contexte ->
-            MapView(contexte).apply {
-                setTileSource(SourceTuiles.OSM)
-                setMultiTouchControls(true)
-                setUseDataConnection(true)
-                carte.value = this
-            }
-        },
-        modifier = Modifier.fillMaxSize(),
-        update = { vue ->
-            // Reconstruit les calques : ligne du trajet puis marqueurs.
-            vue.overlays.clear()
-            val trace = points.map { GeoPoint(it.lat, it.lon) }
-            if (trace.size >= 2) {
-                val ligne = Polyline(vue).apply {
-                    setPoints(trace)
-                    // API non dépréciée : on règle le pinceau de contour direct.
-                    outlinePaint.color = COULEUR_TRACE
-                    outlinePaint.strokeWidth = 6f
+            factory = { contexte ->
+                MapView(contexte).apply {
+                    setTileSource(SourceTuiles.OSM)
+                    setMultiTouchControls(true)
+                    setUseDataConnection(true)
+                    // Bornes indispensables : sans elles, osmdroid recopie la
+                    // planisphère à l'infini dès qu'on dézoome, et la carte
+                    // s'affiche en bandes horizontales empilées.
+                    setScrollableAreaLimitLatitude(85.0, -85.0, 0)
+                    setScrollableAreaLimitLongitude(-180.0, 180.0, 0)
+                    setMinZoomLevel(3.0)
+                    setMaxZoomLevel(19.0)
+                    // Vue de départ : la France, pas la planisphère entière.
+                    controller.setZoom(5.0)
+                    controller.setCenter(GeoPoint(46.6, 2.4))
+                    carte.value = this
                 }
-                vue.overlays.add(ligne)
-            }
-            depart?.let { vue.overlays.add(marqueur(vue, it.lat, it.lon, "Départ")) }
-            arrivee?.let { vue.overlays.add(marqueur(vue, it.lat, it.lon, "Arrivée")) }
-            dernier?.let { vue.overlays.add(marqueur(vue, it.lat, it.lon, "Position")) }
-
-            if (!aCadre.value) {
-                val ancres = buildList {
-                    depart?.let { add(GeoPoint(it.lat, it.lon)) }
-                    arrivee?.let { add(GeoPoint(it.lat, it.lon)) }
-                    dernier?.let { add(GeoPoint(it.lat, it.lon)) }
+            },
+            modifier = Modifier.fillMaxSize(),
+            update = { vue ->
+                val ligne = calques.trace ?: Polyline(vue).also {
+                    it.outlinePaint.color = COULEUR_TRACE
+                    it.outlinePaint.strokeWidth = 6f
+                    vue.overlays.add(it)
+                    calques.trace = it
                 }
-                when (ancres.size) {
-                    0 -> Unit // aucune position connue : carte monde par défaut.
-                    1 -> {
-                        vue.controller.setZoom(6.0)
-                        vue.controller.setCenter(ancres[0])
+                // On n'ajoute que les points nouveaux : un vol de plusieurs
+                // heures ne doit pas être recopié en entier à chaque seconde.
+                if (points.size < calques.nbPoints) {
+                    ligne.setPoints(points.map { GeoPoint(it.lat, it.lon) })
+                } else {
+                    for (i in calques.nbPoints until points.size) {
+                        ligne.points.add(GeoPoint(points[i].lat, points[i].lon))
                     }
-                    else -> vue.zoomToBoundingBox(
-                        BoundingBox.fromGeoPoints(ancres).increaseByScale(1.4f),
-                        false,
-                    )
                 }
-                if (ancres.isNotEmpty()) aCadre.value = true
-            }
-            vue.invalidate()
-        },
+                calques.nbPoints = points.size
+
+                calques.depart = poserMarqueur(vue, calques.depart, depart, "Départ")
+                calques.arrivee = poserMarqueur(vue, calques.arrivee, arrivee, "Arrivée")
+
+                // Petit avion orienté au cap : la position se lit d'un coup
+                // d'œil, sans interpréter une punaise générique.
+                val avion = calques.avion ?: Marker(vue).apply {
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    setIcon(ContextCompat.getDrawable(contexte, R.drawable.ic_avion))
+                    setFlat(false)
+                    title = "Position"
+                }.also {
+                    vue.overlays.add(it)
+                    calques.avion = it
+                }
+                if (dernier != null) {
+                    avion.position = GeoPoint(dernier.lat, dernier.lon)
+                    avion.rotation = (dernier.capDeg ?: 0.0).toFloat()
+                    avion.isEnabled = true
+                } else {
+                    avion.isEnabled = false
+                }
+
+                if (!aCadre.value) {
+                    val ancres = buildList {
+                        depart?.let { add(GeoPoint(it.lat, it.lon)) }
+                        arrivee?.let { add(GeoPoint(it.lat, it.lon)) }
+                        dernier?.let { add(GeoPoint(it.lat, it.lon)) }
+                    }
+                    when (ancres.size) {
+                        0 -> Unit // aucune position connue : vue par défaut.
+                        1 -> {
+                            vue.controller.setZoom(6.0)
+                            vue.controller.setCenter(ancres[0])
+                        }
+                        else -> vue.zoomToBoundingBox(
+                            BoundingBox.fromGeoPoints(ancres).increaseByScale(1.4f),
+                            false,
+                        )
+                    }
+                    if (ancres.isNotEmpty()) aCadre.value = true
+                }
+                vue.invalidate()
+            },
         )
 
         // Cycle de vie osmdroid : sans onResume(), le fournisseur de tuiles peut
@@ -725,6 +763,39 @@ private fun CarteVol(
     }
 }
 
+/** Calques réutilisés par la carte : un seul jeu d'objets pour tout le vol. */
+private class CalquesCarte {
+    var trace: Polyline? = null
+    var nbPoints: Int = 0
+    var depart: Marker? = null
+    var arrivee: Marker? = null
+    var avion: Marker? = null
+}
+
+/**
+ * Pose (ou déplace) un marqueur d'aéroport. Le marqueur est créé une fois puis
+ * réutilisé : en recréer un à chaque point faisait clignoter la carte.
+ */
+private fun poserMarqueur(
+    vue: MapView,
+    existant: Marker?,
+    aeroport: Aeroport?,
+    titre: String,
+): Marker? {
+    if (aeroport == null) {
+        existant?.let { it.isEnabled = false }
+        return existant
+    }
+    val marqueur = existant ?: Marker(vue).apply {
+        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+        vue.overlays.add(this)
+    }
+    marqueur.position = GeoPoint(aeroport.lat, aeroport.lon)
+    marqueur.title = titre
+    marqueur.isEnabled = true
+    return marqueur
+}
+
 /** Vrai si une connexion réseau est disponible (pour expliquer une carte vide). */
 private fun reseauDisponible(contexte: Context): Boolean {
     return try {
@@ -737,14 +808,6 @@ private fun reseauDisponible(contexte: Context): Boolean {
         true
     }
 }
-
-/** Marqueur simple, ancré par le bas, avec un titre pour l'info-bulle. */
-private fun marqueur(carte: MapView, lat: Double, lon: Double, titre: String): Marker =
-    Marker(carte).apply {
-        position = GeoPoint(lat, lon)
-        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-        title = titre
-    }
 
 /**
  * Bandeau de mesures du vol : altitude, vitesse sol, cap, vitesse verticale,
