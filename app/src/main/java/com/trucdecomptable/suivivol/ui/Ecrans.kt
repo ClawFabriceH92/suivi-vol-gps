@@ -49,9 +49,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Card
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -79,6 +82,8 @@ import com.trucdecomptable.suivivol.data.Aeroport
 import com.trucdecomptable.suivivol.data.ModeAffichage
 import com.trucdecomptable.suivivol.data.PlacementCadran
 import com.trucdecomptable.suivivol.data.ReglagesVol
+import com.trucdecomptable.suivivol.vol.PlanSommeil
+import java.time.LocalTime
 import com.trucdecomptable.suivivol.data.SourceTuiles
 import com.trucdecomptable.suivivol.data.Geo
 import com.trucdecomptable.suivivol.util.JournalPlantage
@@ -268,6 +273,8 @@ fun EcranPreparation(
             )
             EtatTuiles.Repos -> {}
         }
+
+        CartePlanSommeil(ecran)
 
         TextButton(onClick = relancerDetection, modifier = Modifier.fillMaxWidth()) {
             Text("Relancer la détection GPS")
@@ -1937,3 +1944,147 @@ private fun distanceTexte(km: Double): String {
     val arrondi = km.roundToInt()
     return "%,d km".format(java.util.Locale.FRANCE, arrondi).replace('\u202F', ' ')
 }
+
+/**
+ * Plan de sommeil : à partir des deux aéroports déjà choisis et des heures
+ * locales de décollage et d'atterrissage, dit s'il faut dormir pendant le vol,
+ * se coucher en arrivant ou tenir jusqu'au soir.
+ *
+ * Les heures sont saisies telles qu'elles figurent sur le billet, chacune dans
+ * le fuseau de son aéroport. La date d'arrivée est déduite : on avance d'un jour
+ * tant que l'atterrissage tombe avant le décollage.
+ */
+@Composable
+private fun CartePlanSommeil(ecran: EcranVol) {
+    val depart = ecran.depart
+    val arrivee = ecran.arrivee
+    if (depart == null || arrivee == null) return
+
+    var ouvert by rememberSaveable { mutableStateOf(false) }
+    var heureDepart by rememberSaveable { mutableStateOf("") }
+    var heureArrivee by rememberSaveable { mutableStateOf("") }
+
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Plan de sommeil",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                TextButton(onClick = { ouvert = !ouvert }) {
+                    Text(if (ouvert) "Fermer" else "Calculer")
+                }
+            }
+            if (!ouvert) {
+                Text(
+                    "Dormir dans l'avion, se coucher en arrivant ou tenir jusqu'au soir : " +
+                        "saisis les heures du billet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                return@Column
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = heureDepart,
+                    onValueChange = { heureDepart = filtrerHeure(it) },
+                    label = { Text("Décollage") },
+                    placeholder = { Text("14:30") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = heureArrivee,
+                    onValueChange = { heureArrivee = filtrerHeure(it) },
+                    label = { Text("Atterrissage") },
+                    placeholder = { Text("16:30") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Text(
+                "Heures locales de chaque aéroport, comme sur le billet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
+
+            val plan = planDeSommeil(depart, arrivee, heureDepart, heureArrivee)
+            if (plan == null) {
+                Text(
+                    "Saisis les deux heures au format HH:MM.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+                return@Column
+            }
+
+            Text(
+                plan.intensite + " · " + when (plan.sens) {
+                    PlanSommeil.Sens.EST -> "vers l'est"
+                    PlanSommeil.Sens.OUEST -> "vers l'ouest"
+                    PlanSommeil.Sens.AUCUN -> "même fuseau"
+                } + " · " + (if (plan.decalageHeures > 0) "+" else "") +
+                    plan.decalageHeures + " h · vol " + dureeTexte(plan.dureeVolMinutes),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(plan.consigneVol, style = MaterialTheme.typography.bodyMedium)
+            Text(plan.consigneArrivee, style = MaterialTheme.typography.bodyMedium)
+            plan.conseils.forEach { conseil ->
+                Text(
+                    conseil.titre + " : " + conseil.texte,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                "Repères de sommeil, pas un avis médical.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+            )
+        }
+    }
+}
+
+/** Ne garde que des chiffres et insère les deux-points : « 1430 » devient « 14:30 ». */
+private fun filtrerHeure(texte: String): String {
+    val chiffres = texte.filter { it.isDigit() }.take(4)
+    return if (chiffres.length <= 2) chiffres
+    else chiffres.take(2) + ":" + chiffres.drop(2)
+}
+
+/**
+ * Construit les heures locales puis cherche la première date d'arrivée
+ * cohérente (même jour, puis jours suivants) pour un vol qui peut passer minuit.
+ */
+private fun planDeSommeil(
+    depart: Aeroport,
+    arrivee: Aeroport,
+    heureDepart: String,
+    heureArrivee: String,
+): PlanSommeil.Plan? {
+    val tDep = heureLocale(heureDepart) ?: return null
+    val tArr = heureLocale(heureArrivee) ?: return null
+    val jour = LocalDate.now()
+    for (decalage in 0..3) {
+        val plan = PlanSommeil.calculer(
+            depart = depart,
+            arrivee = arrivee,
+            departLocal = jour.atTime(tDep),
+            arriveeLocal = jour.plusDays(decalage.toLong()).atTime(tArr),
+        )
+        if (plan != null) return plan
+    }
+    return null
+}
+
+private fun heureLocale(texte: String): LocalTime? {
+    val morceaux = texte.split(":")
+    val h = morceaux.getOrNull(0)?.toIntOrNull() ?: return null
+    val m = morceaux.getOrNull(1)?.toIntOrNull() ?: return null
+    if (h !in 0..23 || m !in 0..59) return null
+    return LocalTime.of(h, m)
+}
+

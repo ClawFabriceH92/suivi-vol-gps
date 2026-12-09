@@ -21,6 +21,12 @@ data class Aeroport(
     val pays: String,
     val ville: String,
     val regulier: Boolean,
+    /**
+     * Fuseau IANA de l'aéroport (`Europe/Paris`), vide si la source ne le donne
+     * pas. Sert au plan de sommeil : sans fuseau, on retombe sur une estimation
+     * par longitude, qui peut se tromper d'une heure.
+     */
+    val tz: String = "",
 )
 
 /**
@@ -98,11 +104,12 @@ object Aeroports {
             val pays = parties.getOrNull(6)?.trim().orEmpty()
             val ville = parties.getOrNull(7)?.trim().orEmpty()
             val regulier = parties.getOrNull(9)?.trim().equals("yes", ignoreCase = true)
+            val tz = parties.getOrNull(10)?.trim().orEmpty()
 
             // Ligne incomplète ou sans coordonnées : inexploitable, on la saute.
             if (lat == null || lon == null) continue
 
-            resultat.add(Aeroport(code, iata, icao, nom, lat, lon, pays, ville, regulier))
+            resultat.add(Aeroport(code, iata, icao, nom, lat, lon, pays, ville, regulier, tz))
         }
         return resultat
     }
