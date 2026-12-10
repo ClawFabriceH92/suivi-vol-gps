@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Handler
 import android.view.WindowManager
 import android.os.Looper
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.BorderStroke
@@ -88,6 +89,7 @@ import com.trucdecomptable.suivivol.data.SourceTuiles
 import com.trucdecomptable.suivivol.data.Geo
 import com.trucdecomptable.suivivol.util.JournalPlantage
 import com.trucdecomptable.suivivol.vol.Alternance
+import com.trucdecomptable.suivivol.vol.Depart
 import com.trucdecomptable.suivivol.vol.GrandCercle
 import com.trucdecomptable.suivivol.vol.JournalGpx
 import com.trucdecomptable.suivivol.vol.OrigineVol
@@ -166,10 +168,14 @@ fun EcranPreparation(
         detection.erreur?.let { if (!permissionRefusee) BandeauAlerte(it) }
 
         // --- Départ ---
+        // Trois situations distinctes : départ connu, recherche en cours, ou
+        // position introuvable. Auparavant, un échec GPS s'affichait comme une
+        // absence d'aéroport dans le rayon.
         val departTexte = when {
             ecran.depart != null -> libelleAeroport(ecran.depart)
             detection.enCours -> "Recherche de ta position…"
-            else -> "Aucun aéroport à moins de 40 km"
+            detection.latitude == null && detection.longitude == null -> "Position inconnue"
+            else -> "Aucun aéroport à moins de ${Depart.RAYON_KM.toInt()} km"
         }
         val departDetail = when {
             detection.distanceKm != null -> "à %.0f km de ta position".format(detection.distanceKm)
@@ -190,7 +196,7 @@ fun EcranPreparation(
             valeur = arrivee?.let { libelleAeroport(it) } ?: "Toucher pour choisir",
             detail = when {
                 arrivee == null -> "code, ville ou nom"
-                ecran.origine == OrigineVol.DEVINEE ->
+                ecran.origineArrivee == OrigineVol.DEVINEE ->
                     "destination devinée (%.0f %%)".format(confiance(ecran) * 100)
                 else -> "choisi à la main"
             },
@@ -453,6 +459,10 @@ fun EcranSuiviVol(
     var confirmerArret by remember { mutableStateOf(false) }
     var vueTrajet by remember { mutableStateOf(false) }
     var globe by remember { mutableStateOf(false) }
+
+    // Le bouton Retour ne doit pas terminer l'activité en plein vol : la seule
+    // sortie prévue passe par la confirmation « Arrêter le suivi ? ».
+    BackHandler { confirmerArret = true }
 
     // Écran maintenu allumé ET à pleine luminosité : en plein soleil, régler la
     // luminosité du téléphone ne suffit pas pour lire un cadran. Restaurée en
@@ -721,7 +731,15 @@ fun EcranSuiviVol(
         AlertDialog(
             onDismissRequest = { confirmerArret = false },
             title = { Text("Arrêter le suivi ?") },
-            text = { Text("Le journal GPX du vol reste enregistré et sera proposé à l'arrivée.") },
+            text = {
+                // La trace vit en mémoire : ne pas promettre une persistance
+                // qui n'existe pas encore (rien n'est écrit sur le disque).
+                Text(
+                    "Le suivi s'arrête et le vol est clôturé. La trace n'est pas " +
+                        "encore enregistrée sur le téléphone : partage-la depuis " +
+                        "l'écran d'arrivée avant de fermer l'application."
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1189,19 +1207,13 @@ private fun BandeauVol(ecran: EcranVol, onCorriger: () -> Unit) {
     val dernier = ecran.dernier
     val arrivee = ecran.arrivee
 
-    val distanceRestante = if (dernier != null && arrivee != null) {
-        VolSuivi.distanceRestanteKm(dernier.lat, dernier.lon, arrivee)
-    } else null
-    // Vitesse moyenne sur les points exploitables (vitesse sol strictement positive).
-    val vitesses = ecran.points.map { it.vitesseSolKmh }.filter { it > 0.0 }
-    val vitesseMoyenne = if (vitesses.isNotEmpty()) vitesses.average() else null
-    val dureeRestante = if (distanceRestante != null && dernier != null) {
-        VolSuivi.dureeRestanteMin(distanceRestante, dernier.vitesseSolKmh, vitesseMoyenne)
-    } else null
+    // Une seule estimation pour tout l'écran (bandeau et vue trajet) : même
+    // distance, même vitesse retenue, même heure d'arrivée.
+    val estimation = VolSuivi.estimation(ecran.depart, arrivee, ecran.points, dernier)
 
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (ecran.origine == OrigineVol.DEVINEE && arrivee != null) {
+            if (ecran.origineArrivee == OrigineVol.DEVINEE && arrivee != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "Destination probable : ${arrivee.nom} " +
@@ -1226,12 +1238,13 @@ private fun BandeauVol(ecran: EcranVol, onCorriger: () -> Unit) {
                     Mesure("Vitesse verticale", formatVitesseVerticale(dernier.vitesseVerticaleMs), Modifier.weight(1f))
                     Mesure(
                         "Distance restante",
-                        if (distanceRestante != null) "${distanceRestante.roundToInt()} km" else "destination inconnue",
+                        estimation?.let { distanceTexte(it.distanceRestanteKm) }
+                            ?: if (arrivee == null) "destination inconnue" else "—",
                         Modifier.weight(1f),
                     )
                     Mesure(
                         "Durée restante",
-                        if (dureeRestante != null) "${dureeRestante} min" else "—",
+                        estimation?.let { "${it.minutes} min" } ?: "—",
                         Modifier.weight(1f),
                     )
                 }
@@ -1731,9 +1744,9 @@ private class CalquesTrajet {
 
 /**
  * Bandeau de la vue trajet : destination, heure d'arrivée, progression et
- * distance restante. Les temps restants sont calculés à la vitesse sol
- * courante ; l'heure locale est annoncée comme une estimation, faute de table
- * de fuseaux horaires dans la base d'aéroports.
+ * distance restante. Tout vient de l'estimation unique de [VolSuivi] (même
+ * distance et même vitesse retenue que le bandeau de vol) ; l'heure locale est
+ * celle du fuseau IANA de l'aéroport d'arrivée.
  */
 @Composable
 private fun ResumeTrajet(
@@ -1758,33 +1771,18 @@ private fun ResumeTrajet(
                 return@Column
             }
 
-            // Tout est calculé ici, avant la mise en page : les valeurs servent
-            // aussi bien au bloc de droite qu'à la barre de progression.
+            // Tout est calculé une seule fois, par le même moteur que le
+            // bandeau de vol : distance restante, vitesse retenue, durée et
+            // heure d'arrivée ne peuvent plus diverger entre les deux écrans.
+            val estimation = VolSuivi.estimation(depart, arrivee, points, dernier)
             val total = if (depart != null) {
-                GrandCercle.distanceKm(depart.lat, depart.lon, arrivee.lat, arrivee.lon)
+                Geo.distanceKm(depart.lat, depart.lon, arrivee.lat, arrivee.lon)
             } else {
                 null
             }
-            val fraction = if (depart != null && dernier != null) {
-                GrandCercle.fractionParcourue(
-                    depart.lat, depart.lon, arrivee.lat, arrivee.lon,
-                    dernier.lat, dernier.lon,
-                )
-            } else {
-                0.0
-            }
-            val restanteKm = total?.let { it * (1.0 - fraction) }
-            val vitesses = points.map { it.vitesseSolKmh }.filter { it > 80.0 }
-            val vitesseRetenue = when {
-                (dernier?.vitesseSolKmh ?: 0.0) > 80.0 -> dernier!!.vitesseSolKmh
-                vitesses.isNotEmpty() -> vitesses.average()
-                else -> null
-            }
-            val minutes = if (restanteKm != null && vitesseRetenue != null) {
-                (restanteKm / vitesseRetenue * 60.0).roundToInt()
-            } else {
-                null
-            }
+            val fraction = estimation?.progression ?: 0.0
+            val restanteKm = estimation?.distanceRestanteKm
+            val minutes = estimation?.minutes
 
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
@@ -1808,13 +1806,13 @@ private fun ResumeTrajet(
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        minutes?.let { "≈ " + heureEstimee(it, arrivee.lon) } ?: "—",
+                        estimation?.let { "≈ " + it.heureArriveeLocale } ?: "—",
                         color = Color(0xFFFFD54F),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        if (minutes != null) "heure locale estimée" else "heure inconnue",
+                        if (minutes != null) "heure locale à l'arrivée" else "heure inconnue",
                         color = Color(0xFF9AA7BC),
                         style = MaterialTheme.typography.labelSmall,
                     )
@@ -1923,14 +1921,6 @@ private fun ResumeTrajet(
             }
         }
     }
-}
-
-/** Heure d'arrivée estimée, exprimée dans le fuseau approximatif de la longitude. */
-private fun heureEstimee(minutes: Int, longitudeArrivee: Double): String {
-    val arrivee = java.time.Instant.now().plusSeconds(minutes * 60L)
-    val decalage = GrandCercle.decalageHoraireEstime(longitudeArrivee)
-    val heure = java.time.LocalTime.ofInstant(arrivee, java.time.ZoneOffset.ofHours(decalage))
-    return "%02d:%02d".format(heure.hour, heure.minute)
 }
 
 /** « 5 h 12 » ou « 48 min ». */

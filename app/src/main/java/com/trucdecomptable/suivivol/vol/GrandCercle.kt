@@ -1,6 +1,5 @@
 package com.trucdecomptable.suivivol.vol
 
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -105,15 +104,4 @@ object GrandCercle {
         // demi-tour du globe (20 000 km au lieu de 0).
         return 2 * kotlin.math.asin(kotlin.math.min(1.0, sqrt(a)))
     }
-
-    /**
-     * Décalage horaire approximatif d'un lieu, déduit de sa longitude.
-     *
-     * Suffisant pour afficher une heure d'arrivée « estimée » sur un vol
-     * transatlantique (San Diego : -8 h, correct), mais faux en Europe où les
-     * fuseaux suivent les frontières : l'appelant doit toujours annoncer cette
-     * heure comme une estimation.
-     */
-    fun decalageHoraireEstime(longitude: Double): Int =
-        Math.round(abs(longitude) / 15.0).toInt() * (if (longitude < 0) -1 else 1)
 }
