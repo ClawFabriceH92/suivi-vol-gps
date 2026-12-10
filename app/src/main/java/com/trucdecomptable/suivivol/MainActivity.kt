@@ -3,10 +3,12 @@ package com.trucdecomptable.suivivol
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -83,13 +85,21 @@ private fun Racine() {
     // signalé par une bannière et le suivi reste inactif (le ViewModel gère
     // aussi ce cas en posant un message au lieu de planter).
     var permissionRefusee by rememberSaveable { mutableStateOf(false) }
+    // Android 13+ : sans POST_NOTIFICATIONS, la notification du service de
+    // premier plan n'apparaît pas (le suivi continue, mais sans indication).
+    val lanceurNotifications = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
     val lanceurPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { accordee ->
         permissionRefusee = !accordee
         // Permission accordée : on relance la détection automatique, sinon
         // l'écran resterait sur « Localisation refusée » jusqu'au prochain lancement.
-        if (accordee) vueModele.lancerDetection()
+        if (accordee) {
+            demanderNotifications(contexte, lanceurNotifications)
+            vueModele.lancerDetection()
+        }
     }
     LaunchedEffect(Unit) {
         if (ContextCompat.checkSelfPermission(contexte, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -98,6 +108,7 @@ private fun Racine() {
             lanceurPermission.launch(Manifest.permission.ACCESS_FINE_LOCATION)
         } else {
             permissionRefusee = false
+            demanderNotifications(contexte, lanceurNotifications)
             // Permission déjà accordée : c'est ici que démarre la détection (le
             // ViewModel ne le fait plus dans son constructeur, cf. VolViewModel).
             vueModele.lancerDetection()
@@ -169,5 +180,22 @@ private fun Racine() {
                 cleSession++
             },
         )
+    }
+}
+
+/**
+ * Demande la permission d'afficher des notifications sur Android 13 et plus.
+ * Nécessaire pour que la notification du service de premier plan soit visible ;
+ * un refus ne bloque pas le suivi, il prive seulement l'utilisateur du rappel.
+ */
+private fun demanderNotifications(
+    contexte: Context,
+    lanceur: ActivityResultLauncher<String>,
+) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(contexte, Manifest.permission.POST_NOTIFICATIONS)
+        != PackageManager.PERMISSION_GRANTED
+    ) {
+        lanceur.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }

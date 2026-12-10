@@ -17,6 +17,8 @@ import com.trucdecomptable.suivivol.data.Aeroports
 import com.trucdecomptable.suivivol.data.ModeAffichage
 import com.trucdecomptable.suivivol.data.ReglagesVol
 import com.trucdecomptable.suivivol.data.ReglagesVolStore
+import com.trucdecomptable.suivivol.service.SuiviVolService
+import com.trucdecomptable.suivivol.vol.Depart
 import com.trucdecomptable.suivivol.vol.DevinetteVol
 import com.trucdecomptable.suivivol.vol.EtatVol
 import com.trucdecomptable.suivivol.vol.JournalGpx
@@ -36,7 +38,10 @@ import kotlinx.coroutines.flow.asStateFlow
 data class EcranVol(
     val depart: Aeroport?,
     val arrivee: Aeroport?,
-    val origine: OrigineVol,
+    /** Origine de chaque aéroport, séparément : corriger l'un ne doit pas
+     *  faire passer l'autre pour un choix manuel. */
+    val origineDepart: OrigineVol,
+    val origineArrivee: OrigineVol,
     val enVol: Boolean,
     val etat: EtatVol?,
     val dernier: PointVol?,
@@ -86,7 +91,17 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val _ecran = MutableStateFlow(
-        EcranVol(null, null, OrigineVol.MANUELLE, false, null, null, emptyList(), null)
+        EcranVol(
+            depart = null,
+            arrivee = null,
+            origineDepart = OrigineVol.MANUELLE,
+            origineArrivee = OrigineVol.MANUELLE,
+            enVol = false,
+            etat = null,
+            dernier = null,
+            points = emptyList(),
+            message = null,
+        )
     )
     val ecran: StateFlow<EcranVol> = _ecran.asStateFlow()
 
@@ -206,10 +221,10 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         arreterDetection()
         derniereLatitude = lat
         derniereLongitude = lon
-        val trouve = Aeroports.plusProche(aeroports, lat, lon, RAYON_DETECTION_KM)
+        val trouve = Depart.lePlusProche(aeroports, lat, lon)
         if (trouve != null && !departManuel) {
             departActuel = trouve.first
-            origineActuelle = OrigineVol.DEVINEE
+            origineDepartActuelle = OrigineVol.DEVINEE
         }
         _detection.value = Detection(
             enCours = false,
@@ -241,7 +256,10 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     private var dernierPoint: PointVol? = null
     private val pointsJournal = mutableListOf<PointVol>()
     private var messageActuel: String? = null
-    private var origineActuelle: OrigineVol = OrigineVol.MANUELLE
+    // Origine indépendante par aéroport : corriger le départ ne doit pas
+    // transformer une arrivée devinée en « choix manuel » (et inversement).
+    private var origineDepartActuelle: OrigineVol = OrigineVol.MANUELLE
+    private var origineArriveeActuelle: OrigineVol = OrigineVol.MANUELLE
 
     private val principal = android.os.Handler(android.os.Looper.getMainLooper())
     // Détection d'atterrissage : on ne conclut qu'après avoir réellement volé.
@@ -255,7 +273,7 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     fun choisirDepart(aeroport: Aeroport) {
         departActuel = aeroport
         departManuel = true
-        origineActuelle = OrigineVol.MANUELLE
+        origineDepartActuelle = OrigineVol.MANUELLE
         publier()
     }
 
@@ -291,17 +309,17 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun appliquerDepartDepuis(lat: Double, lon: Double, bavard: Boolean) {
-        val trouve = Aeroports.plusProche(aeroports, lat, lon, RAYON_DEPART_KM)
+        val trouve = Depart.lePlusProche(aeroports, lat, lon)
         if (trouve == null) {
             if (bavard) {
-                messageActuel = "Aucun aéroport à moins de ${RAYON_DEPART_KM.toInt()} km : " +
+                messageActuel = "Aucun aéroport à moins de ${Depart.RAYON_KM.toInt()} km : " +
                     "choisis le départ à la main."
                 publier()
             }
             return
         }
         departActuel = trouve.first
-        origineActuelle = OrigineVol.DEVINEE
+        origineDepartActuelle = OrigineVol.DEVINEE
         if (bavard) {
             messageActuel = "Départ déduit de ta position : %s (%.0f km)".format(trouve.first.nom, trouve.second)
         }
@@ -309,11 +327,23 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         publier()
     }
 
-    /** Dernière position connue, sans attendre un nouveau relevé. */
+    /**
+     * Dernière position connue, sans attendre un nouveau relevé.
+     *
+     * Une position trop ancienne est refusée : `getLastKnownLocation` peut
+     * renvoyer un point du vol précédent (ou du domicile) et faire désigner le
+     * mauvais aéroport de départ. On préfère alors attendre le GPS.
+     */
     @SuppressLint("MissingPermission")
     private fun positionConnue(): Location? = try {
-        gestionnaire.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            ?: gestionnaire.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        val candidates = listOfNotNull(
+            gestionnaire.getLastKnownLocation(LocationManager.GPS_PROVIDER),
+            gestionnaire.getLastKnownLocation(LocationManager.NETWORK_PROVIDER),
+        )
+        val maintenant = System.currentTimeMillis()
+        candidates
+            .filter { maintenant - it.time <= AGE_MAX_POSITION_MS }
+            .maxByOrNull { it.time }
     } catch (e: SecurityException) {
         null
     } catch (e: IllegalArgumentException) {
@@ -324,7 +354,7 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
     fun choisirArrivee(aeroport: Aeroport) {
         arriveeActuelle = aeroport
         arriveeManuelle = true
-        origineActuelle = OrigineVol.MANUELLE
+        origineArriveeActuelle = OrigineVol.MANUELLE
         // Mémorisé pour le proposer en un geste au prochain vol.
         AeroportsRecents.ajouter(app, aeroport.code)
         publier()
@@ -367,6 +397,11 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
             )
             enVolActuel = true
             messageActuel = null
+            // Le service de premier plan garde le processus vivant quand
+            // l'écran s'éteint ou que l'app passe en arrière-plan. Un échec de
+            // démarrage (restriction système) ne doit pas empêcher le suivi.
+            runCatching { SuiviVolService.demarrer(app) }
+                .onFailure { JournalPlantage.etape("service de premier plan refusé : ${it.javaClass.simpleName}") }
             publier()
         } catch (e: SecurityException) {
             // Ne devrait pas arriver après le contrôle, mais on ne plante jamais.
@@ -379,15 +414,31 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Arrête l'abonnement GPS. */
+    /** Arrête l'abonnement GPS et le service de premier plan. */
     fun arreterSuivi() {
         try {
             gestionnaire.removeUpdates(ecouteur)
         } catch (e: SecurityException) {
             // Rien à retirer ; on continue sans lever.
         }
+        SuiviVolService.arreter(app)
         enVolActuel = false
         publier()
+    }
+
+    /**
+     * Nettoyage de cycle de vie : sans cela, un `LocationListener` restait
+     * abonné après la destruction de l'activité (retour système, changement de
+     * configuration) et continuait d'alimenter un ViewModel sans écran.
+     */
+    override fun onCleared() {
+        arreterDetection()
+        try {
+            gestionnaire.removeUpdates(ecouteur)
+        } catch (_: Throwable) {
+        }
+        SuiviVolService.arreter(app)
+        super.onCleared()
     }
 
     /** Journal GPX des points enregistrés, en chaîne (aucune écriture disque). */
@@ -411,7 +462,7 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         // manuellement et si la devinette est assez confiante.
         if (!arriveeManuelle && etat.arrivee != null && etat.confiance >= SEUIL_CONFIANCE) {
             arriveeActuelle = etat.arrivee
-            origineActuelle = OrigineVol.DEVINEE
+            origineArriveeActuelle = OrigineVol.DEVINEE
         }
 
         // --- Atterrissage automatique ---
@@ -466,7 +517,8 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         _ecran.value = EcranVol(
             depart = departActuel,
             arrivee = arriveeActuelle,
-            origine = origineActuelle,
+            origineDepart = origineDepartActuelle,
+            origineArrivee = origineArriveeActuelle,
             enVol = enVolActuel,
             etat = etatActuel,
             dernier = dernierPoint,
@@ -483,11 +535,9 @@ class VolViewModel(application: Application) : AndroidViewModel(application) {
         const val MIN_TEMPS_MS = 2000L
         const val MIN_DISTANCE_M = 10f
         const val SEUIL_CONFIANCE = 0.5
-        /** Rayon de déduction du départ : un aéroport proche de la position. */
-        const val RAYON_DEPART_KM = 40.0
 
-        /** Rayon retenu pour la détection automatique à l'ouverture. */
-        const val RAYON_DETECTION_KM = 40.0
+        /** Au-delà, une « dernière position connue » ne dit plus rien du présent. */
+        const val AGE_MAX_POSITION_MS = 2 * 60_000L
 
         /** Vitesse au-delà de laquelle on considère que l'appareil a volé. */
         const val VITESSE_VOL_KMH = 120.0

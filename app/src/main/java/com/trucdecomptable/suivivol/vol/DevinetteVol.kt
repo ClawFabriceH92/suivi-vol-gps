@@ -1,7 +1,6 @@
 package com.trucdecomptable.suivivol.vol
 
 import com.trucdecomptable.suivivol.data.Aeroport
-import com.trucdecomptable.suivivol.data.Aeroports
 import com.trucdecomptable.suivivol.data.Geo
 import kotlin.math.abs
 import kotlin.math.max
@@ -33,9 +32,9 @@ class DevinetteVol(private val aeroports: List<Aeroport>) {
     fun ajouter(point: PointVol): EtatVol {
         // --- Tant que le décollage n'est pas confirmé, on est au sol. ---
         if (!aDecolle) {
-            // Mémorise le dernier aéroport à moins de 15 km de la position.
-            val proche = aeroportLePlusProche(point.lat, point.lon, RAYON_DEPART_KM)
-            if (proche != null) departMemorise = proche
+            // Mémorise le dernier aéroport dans le rayon de départ, avec la
+            // même règle que l'écran de préparation ([Depart]).
+            Depart.lePlusProche(aeroports, point.lat, point.lon)?.let { departMemorise = it.first }
 
             // Détection du décollage : conditions tenues 60 s sans interruption.
             val conditions = point.vitesseSolKmh > VITESSE_DECOLLAGE_KMH &&
@@ -158,15 +157,10 @@ class DevinetteVol(private val aeroports: List<Aeroport>) {
         return (1.0 - premier / deuxieme).coerceIn(0.0, 1.0)
     }
 
-    private fun aeroportLePlusProche(lat: Double, lon: Double, rayonKm: Double): Aeroport? {
-        return Aeroports.proches(aeroports, lat, lon, rayonKm).firstOrNull()
-    }
-
     private companion object {
         const val VITESSE_DECOLLAGE_KMH = 150.0
         const val ALTITUDE_DECOLLAGE_M = 1000.0
         const val DUREE_DECOLLAGE_MS = 60_000L
-        const val RAYON_DEPART_KM = 15.0
         const val DISTANCE_CANDIDAT_MIN_KM = 100.0
         const val ECART_CAP_MAX_DEG = 15.0
         const val ALTITUDE_ARRIVEE_M = 100.0

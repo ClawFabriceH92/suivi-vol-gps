@@ -1,7 +1,6 @@
 package com.trucdecomptable.suivivol.vol
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Géométrie du grand cercle utilisée par la vue trajet. */
@@ -68,13 +67,5 @@ class GrandCercleTest {
             cdgLat, cdgLon, sanLat, sanLon, quart.first + 0.36, quart.second,
         )
         assertEquals(0.25, f, 0.03)
-    }
-
-    @Test
-    fun `le decalage horaire estime suit la longitude`() {
-        assertEquals(-8, GrandCercle.decalageHoraireEstime(-117.19))
-        assertEquals(0, GrandCercle.decalageHoraireEstime(2.55))
-        assertEquals(5, GrandCercle.decalageHoraireEstime(77.1))
-        assertTrue(GrandCercle.decalageHoraireEstime(-0.5) <= 0)
     }
 }

@@ -2,14 +2,93 @@ package com.trucdecomptable.suivivol.vol
 
 import com.trucdecomptable.suivivol.data.Aeroport
 import com.trucdecomptable.suivivol.data.Geo
+import java.time.Instant
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
 
 /**
  * Calculs d'avancement du vol, purs et sans Android : distance et durée
- * restantes, progression du trajet et résumé lisible. Tout est testable en
- * JUnit avec des valeurs de référence (le grand cercle est dans [Geo]).
+ * restantes, progression du trajet, heure d'arrivée et résumé lisible. Tout est
+ * testable en JUnit avec des valeurs de référence (le grand cercle est dans
+ * [Geo]).
  */
 object VolSuivi {
+
+    /**
+     * Vitesse au-dessus de laquelle un point compte comme « en vol ». En
+     * dessous (roulage, approche finale), le point ne doit ni entrer dans la
+     * vitesse moyenne ni servir à annoncer une heure d'arrivée : à 20 km/h au
+     * parking, l'ETA annoncée était absurde.
+     */
+    const val VITESSE_EN_VOL_KMH = 150.0
+
+    private val HEURE = DateTimeFormatter.ofPattern("HH:mm")
+
+    /**
+     * Estimation unique du vol, partagée par le bandeau et la vue trajet :
+     * distance restante, vitesse retenue, durée restante et heure d'arrivée
+     * locale. Un seul calcul, donc un seul chiffre à l'écran.
+     */
+    data class Estimation(
+        val distanceRestanteKm: Double,
+        val vitesseRetenueKmh: Double,
+        val minutes: Int,
+        val progression: Double,
+        /** Heure locale de l'aéroport d'arrivée (fuseau IANA), « 14:05 ». */
+        val heureArriveeLocale: String,
+    )
+
+    /**
+     * Estime le vol en cours. Renvoie `null` tant qu'on ne peut rien affirmer
+     * honnêtement : pas de destination, pas de point GPS, ou aucune vitesse de
+     * vol (appareil encore au sol). La vitesse retenue est la moyenne des points
+     * en vol (≥ [VITESSE_EN_VOL_KMH]) ; la vitesse instantanée ne sert que si
+     * aucun point n'a encore atteint ce seuil.
+     */
+    fun estimation(
+        depart: Aeroport?,
+        arrivee: Aeroport?,
+        points: List<PointVol>,
+        dernier: PointVol?,
+        maintenantMs: Long = System.currentTimeMillis(),
+    ): Estimation? {
+        if (arrivee == null || dernier == null) return null
+        val distance = distanceRestanteKm(dernier.lat, dernier.lon, arrivee)
+        // Déjà sur l'aéroport : zéro minute, quelle que soit la vitesse (au sol,
+        // elle est trop faible pour servir de base à une estimation).
+        if (distance <= 0.0) {
+            return Estimation(
+                distanceRestanteKm = 0.0,
+                vitesseRetenueKmh = 0.0,
+                minutes = 0,
+                progression = 1.0,
+                heureArriveeLocale = heureLocale(Instant.ofEpochMilli(maintenantMs), arrivee),
+            )
+        }
+        val vitesses = points.map { it.vitesseSolKmh }.filter { it >= VITESSE_EN_VOL_KMH }
+        val vitesse = when {
+            vitesses.isNotEmpty() -> vitesses.average()
+            dernier.vitesseSolKmh >= VITESSE_EN_VOL_KMH -> dernier.vitesseSolKmh
+            else -> return null
+        }
+        val minutes = dureeRestanteMin(distance, vitesse, null) ?: return null
+        val instant = Instant.ofEpochMilli(maintenantMs).plusSeconds(minutes * 60L)
+        return Estimation(
+            distanceRestanteKm = distance,
+            vitesseRetenueKmh = vitesse,
+            minutes = minutes,
+            progression = progression(depart, arrivee, dernier.lat, dernier.lon),
+            heureArriveeLocale = heureLocale(instant, arrivee),
+        )
+    }
+
+    /**
+     * Heure locale d'un instant dans le fuseau IANA de l'aéroport (avec le
+     * repli par longitude de [PlanSommeil.fuseau] quand la base l'ignore).
+     */
+    fun heureLocale(instant: Instant, arrivee: Aeroport): String =
+        LocalTime.ofInstant(instant, PlanSommeil.fuseau(arrivee)).format(HEURE)
 
     /**
      * Distance grand-cercle restante (en km) entre la position courante et
